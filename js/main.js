@@ -2,6 +2,7 @@ import { $, esc, toast, sheet, modeTabs } from "./ui.js";
 import * as db from "./db.js";
 import { settings, setting, uid } from "./db.js";
 import { fromText } from "./structure.js";
+import { findVariants } from "./variants.js";
 import { practice, isMine, canSay, ensureYomi, parts } from "./practice.js";
 
 const app = $("#app"), file = $("#file");
@@ -82,7 +83,32 @@ async function openScript(id) {
   if (!same) showAll = false;
   rec = (await db.get("records", id)) || {};
   script.used = Date.now(); db.put("scripts", script);
-  drawScript();
+  drawScript(); askVariants();
+}
+// 似た役名があれば「表記ゆれですか？」と先に聞く
+async function askVariants() {
+  const s = script, here = () => s === script && !inPlay && location.hash === "#s/" + s.id;
+  for (;;) {
+    const pair = (await findVariants(s.scenes, roleCounts(), s.notSame || []))[0];
+    if (!pair || !here() || $("#sheet").open) return;
+    const n = new Map(roleCounts()), ex = r => s.scenes.flatMap(x => x.lines).find(l => l.type === "line" && parts(l.who).includes(r) && canSay(l))?.text || "";
+    const answer = await new Promise(ok => {
+      const d = sheet(`<h2>これは表記ゆれですか？</h2><p class="sub">よく似た役名が見つかりました。同じ役なら、ひとつにまとめます。</p><div class="rows" style="margin:14px 0 18px">${pair.map(r => `<div class="row"><b>${esc(r)}</b><span class="n">セリフ ${n.get(r)}個</span><span class="sub" style="grid-column:1/-1">「${esc(ex(r).slice(0, 40))}${ex(r).length > 40 ? "…" : ""}」</span></div>`).join("")}</div><div class="stack">${pair.map((r, k) => `<button class="big" data-v="${k}">はい、「${esc(r)}」にそろえる</button>`).join("")}<button class="big line" data-v="no">いいえ、別の役</button></div>`,
+        d => d.querySelectorAll("[data-v]").forEach(b => (b.onclick = () => { ok(b.dataset.v); d.close(); })));
+      d.addEventListener("close", () => ok(null), { once: true });
+    });
+    if (answer === null) return; // 閉じただけなら、次に開いたときにまた聞く
+    if (answer === "no") (s.notSame ||= []).push([...pair].sort().join("|"));
+    else renameRoles(s, new Map([[pair[1 - answer], pair[+answer]]]));
+    await db.put("scripts", s);
+    if (!here()) return;
+    drawScript();
+  }
+}
+function renameRoles(s, m) {
+  const f = w => m.get(w) || w;
+  s.scenes.forEach(x => x.lines.forEach(l => { if (l.type === "line") l.who = [...new Set(parts(l.who).map(f))].join("・"); }));
+  s.roles = [...new Set(s.roles.map(f))];
 }
 function drawScript() {
   const roles = roleCounts(), us = script.roles.length ? units() : [], bad = script.scenes.flatMap(s => s.lines).filter(l => l.check).length;
@@ -166,8 +192,7 @@ async function editor(id) {
       $("#ok", d).onclick = async () => {
         script.title = $("#tt", d).value.trim() || script.title;
         const m = new Map(); d.querySelectorAll("[data-k]").forEach(x => m.set(rs[+x.dataset.k][0], x.value.trim() || rs[+x.dataset.k][0]));
-        script.scenes.forEach(s => s.lines.forEach(l => { if (l.type === "line") l.who = [...new Set(parts(l.who).map(w => m.get(w) || w))].join("・"); }));
-        script.roles = [...new Set(script.roles.map(r => m.get(r) || r))]; await save(); d.close(); draw();
+        renameRoles(script, m); await save(); d.close(); draw();
       };
       $("#rm", d).onclick = async () => { if (!confirm(`「${script.title}」と稽古の記録を消します。元に戻せません。`)) return; await db.del("scripts", id); await db.del("crops", id); await db.del("records", id); script = null; d.close(); go(""); };
     });
