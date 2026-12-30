@@ -2,6 +2,7 @@ import { $, esc, toast, sheet, modeTabs } from "./ui.js";
 import * as db from "./db.js";
 import { settings, setting, uid } from "./db.js";
 import { fromText } from "./structure.js";
+import { LEVELS } from "./level.js";
 import { findVariants } from "./variants.js";
 import { practice, isMine, canSay, ensureYomi, parts } from "./practice.js";
 
@@ -67,7 +68,7 @@ file.onchange = async () => {
 function roleCounts() { const m = new Map(); script.scenes.forEach(s => s.lines.forEach(l => { if (l.type === "line") for (const w of new Set(parts(l.who))) m.set(w, (m.get(w) || 0) + 1); })); return [...m].sort((a, b) => b[1] - a[1]); }
 function items(scene) {
   const out = []; let from = 0;
-  scene.lines.forEach((l, k) => { if (isMine(l, script.roles) && canSay(l)) { out.push({ line: l, ctx: scene.lines.slice(Math.max(from, k - 4), k) }); from = k + 1; } });
+  scene.lines.forEach((l, k) => { if (isMine(l, script.roles) && canSay(l)) { out.push({ line: l, ctx: scene.lines.slice(Math.max(from, k - 4), k), all: scene.lines.slice(from, k) }); from = k + 1; } });
   return out;
 }
 function units() {
@@ -76,11 +77,11 @@ function units() {
   if (!per) return sc;
   return sc.flatMap(s => { if (!s.items.length) return []; const n = Math.max(1, Math.round(s.items.length / per)), z = Math.ceil(s.items.length / n); return Array.from({ length: n }, (_, k) => ({ title: n > 1 ? `${s.title}（${k + 1}/${n}）` : s.title, items: s.items.slice(k * z, (k + 1) * z) })).filter(u => u.items.length); });
 }
-const row = (u, k, cls = "") => { const ok = u.items.filter(q => rec[q.line.id]?.last).length, n = u.items.length; return `<button class="row ${cls}" data-u="${k}"${n ? "" : " disabled"}><b>${esc(u.title)}</b><span class="n">${n ? (cls ? `${n}個` : `${ok} / ${n}`) : "出番なし"}</span>${n && !cls ? `<i style="--p:${(ok / n) * 100}%"></i>` : ""}</button>`; };
-let showAll = false;
+const row = (u, k, cls = "") => { const c = q => rec[q.line.id]?.c || 0, ok = u.items.filter(q => c(q) >= 5).length, n = u.items.length, p = n ? u.items.reduce((a, q) => a + c(q), 0) / n / 5 : 0; return `<button class="row ${cls}" data-u="${k}"${n ? "" : " disabled"}><b>${esc(u.title)}</b><span class="n">${n ? (cls ? `${n}個` : `覚えた ${ok} / ${n}`) : "出番なし"}</span>${n && !cls ? `<i style="--p:${p * 100}%"></i>` : ""}</button>`; };
+let showAll = false, rolesOpen = true;
 async function openScript(id) {
   const same = script?.id === id; script = same ? script : await db.get("scripts", id); if (!script) return go("");
-  if (!same) showAll = false;
+  if (!same) { showAll = false; rolesOpen = !script.roles.length; }
   if (script.notSame) { script.variants = [...(script.variants || []), ...script.notSame.map(k => ({ pair: k.split("|"), to: "", was: {}, had: [] }))]; delete script.notSame; }
   rec = (await db.get("records", id)) || {};
   script.used = Date.now(); db.put("scripts", script);
@@ -136,15 +137,17 @@ function renameRoles(s, m) {
 function drawScript() {
   const roles = roleCounts(), us = script.roles.length ? units() : [], bad = script.scenes.flatMap(s => s.lines).filter(l => l.check).length;
   const weak = script.roles.length ? { title: "苦手なセリフだけ", items: script.scenes.flatMap(items).filter(q => rec[q.line.id] && !rec[q.line.id].last) } : { items: [] };
-  const many = roles.length > 12 && !showAll, shown = many ? roles.filter((r, k) => k < 10 || script.roles.includes(r[0])) : roles;
+  const shut = !rolesOpen && script.roles.length > 0, many = !shut && roles.length > 12 && !showAll, shown = shut ? roles.filter(r => script.roles.includes(r[0])) : many ? roles.filter((r, k) => k < 10 || script.roles.includes(r[0])) : roles;
   const y = window.scrollY;
-  app.innerHTML = `<div class="page"><div class="bar"><button class="txt" data-a="home">本棚</button><button class="txt" data-a="edit">台本を直す</button></div><h1 class="title">${esc(script.title)}</h1>${bad ? `<button class="warn" data-a="edit">読み取りに自信がない行が${bad}行あります。タップして確認してください。</button>` : ""}<p class="lab">あなたの役（いくつでも）</p><div class="chips">${shown.map(([r, n]) => `<button class="chip" data-r="${esc(r)}" aria-pressed="${script.roles.includes(r)}">${esc(r)}<small>${n}</small></button>`).join("")}${many ? `<button class="txt" data-a="more">ほかの役</button>` : ""}</div>${script.variants?.length ? `<button class="txt" data-a="variants">表記ゆれの設定</button>` : ""}${us.length ? `<p class="lab">どこを稽古しますか</p><div class="seg">${[["scene", "シーン"], ["ten", "10個ずつ"], ["five", "5個ずつ"], ["all", "通し"]].map(([k, n]) => `<button data-unit="${k}" aria-pressed="${settings.unit === k}">${n}</button>`).join("")}</div><div class="rows">${weak.items.length ? row(weak, "weak", "weak") : ""}${us.map((u, k) => row(u, k)).join("")}</div><div class="dock">${modeTabs(settings.mode)}</div>` : `<p class="empty">自分の役を選ぶと、稽古をはじめられます。</p>`}</div>`;
+  app.innerHTML = `<div class="page"><div class="bar"><button class="txt" data-a="home">本棚</button><button class="txt" data-a="edit">台本を直す</button></div><h1 class="title">${esc(script.title)}</h1>${bad ? `<button class="warn" data-a="edit">読み取りに自信がない行が${bad}行あります。タップして確認してください。</button>` : ""}<p class="lab">あなたの役${shut ? "" : "（いくつでも）"}</p><div class="chips">${shown.map(([r, n]) => `<button class="chip" data-r="${esc(r)}" aria-pressed="${script.roles.includes(r)}">${esc(r)}<small>${n}</small></button>`).join("")}${many ? `<button class="txt" data-a="more">ほかの役</button>` : ""}${shut ? `<button class="txt" data-a="roles">役を変える</button>` : ""}</div>${script.variants?.length && !shut ? `<button class="txt" data-a="variants">表記ゆれの設定</button>` : ""}${us.length ? `<div class="opt"><p class="lab">区切り</p><div class="seg">${[["scene", "シーン"], ["ten", "10個"], ["five", "5個"], ["all", "通し"]].map(([k, n]) => `<button data-unit="${k}" aria-pressed="${settings.unit === k}">${n}</button>`).join("")}</div></div><div class="opt"><p class="lab">難易度</p><div class="seg">${[["auto", "自動"], ...LEVELS.map(l => [String(l.n), l.n])].map(([k, n]) => `<button data-level="${k}" aria-pressed="${settings.level === k}">${n}</button>`).join("")}</div></div><p class="sub" style="margin-top:4px">${settings.level === "auto" ? "言えたら難しく、まちがえたらやさしくなります。" : (l => `${l.name}：${l.hide}（選ぶ：${l.cards}）`)(LEVELS[settings.level - 1])}</p><div class="opt"><p class="lab">相手のセリフ</p><div class="seg">${[["fast", "一気に出す"], ["step", "1個ずつ見る"]].map(([k, n]) => `<button data-pace="${k}" aria-pressed="${settings.pace === k}">${n}</button>`).join("")}</div></div><div class="rows" style="margin-top:16px">${weak.items.length ? row(weak, "weak", "weak") : ""}${us.map((u, k) => row(u, k)).join("")}</div><div class="dock">${modeTabs(settings.mode)}</div>` : `<p class="empty">自分の役を選ぶと、稽古をはじめられます。</p>`}</div>`;
   window.scrollTo(0, y);
   app.onclick = async e => {
     const t = e.target.closest("button"); if (!t) return; const d = t.dataset;
-    if (d.a === "home") go(""); if (d.a === "edit") go("e/" + script.id); if (d.a === "variants") variantSheet(drawScript); if (d.a === "more") { showAll = true; drawScript(); }
+    if (d.a === "home") go(""); if (d.a === "edit") go("e/" + script.id); if (d.a === "variants") variantSheet(drawScript); if (d.a === "roles") { rolesOpen = true; drawScript(); } if (d.a === "more") { showAll = true; drawScript(); }
     if (d.r) { script.roles = script.roles.includes(d.r) ? script.roles.filter(r => r !== d.r) : [...script.roles, d.r]; await db.put("scripts", script); drawScript(); warm(); }
     if (d.unit) { setting("unit", d.unit); drawScript(); }
+    if (d.level) { setting("level", d.level); drawScript(); }
+    if (d.pace) { setting("pace", d.pace); drawScript(); }
     if (d.mode) { setting("mode", d.mode); drawScript(); }
     if (d.u) start(d.u === "weak" ? weak : us[+d.u], us, d.u === "weak" ? -1 : +d.u);
   };

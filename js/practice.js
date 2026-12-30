@@ -2,6 +2,7 @@ import { $, esc, toast, sheet, modeTabs } from "./ui.js";
 import { settings, setting, put } from "./db.js";
 import { tokenize, kanaOf, spoken } from "./yomi.js";
 import { judge, kanaOk, plain, required, isStretch, sameSound } from "./kana.js";
+import { LEVELS, levelOf, record, visible, choices } from "./level.js";
 
 export const parts = w => (w || "").split(/[・＆&]/);
 export const isMine = (l, roles) => l.type === "line" && (roles.includes(l.who) || (/[・＆&]/.test(l.who) && parts(l.who).some(p => roles.includes(p))));
@@ -22,6 +23,7 @@ export async function ensureYomi(script, lines) {
 
 // unit: { title, items:[{line, ctx}] }
 export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, onNext }) {
+  const levels = new Map();
   let queue = unit.items, i = 0, round = 1, missed = [], firstMiss = [], state = null, timer = 0, alive = true, voice = null, started = Date.now();
   const all = script.scenes.flatMap(s => s.lines).filter(l => l.type === "line" && canSay(l));
 
@@ -39,31 +41,58 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   async function show() {
     clearTimeout(timer); stopVoice();
     if (i >= queue.length) return endRound();
-    const { line, ctx } = queue[i];
+    const { line } = queue[i], stepping = settings.pace === "step", ctx = stepping && round === 1 ? queue[i].all || queue[i].ctx : queue[i].ctx;
     feed.querySelectorAll(".ln").forEach(n => { n.classList.add("old"); n.classList.remove("now"); });
-    ctx.forEach(l => add(lineHTML(l)));
-    const el = add(`<div class="ln me now"><span class="who">${esc(line.who)}</span><p></p></div>`);
-    state = { line, el, p: $("p", el), dirty: false, done: false, tries: 0, tokens: null, open: new Set(), cur: 0, t: Date.now() };
-    $("#cnt", root).textContent = `${i + 1} / ${queue.length}`; $("#pg", root).style.width = (i / queue.length) * 100 + "%";
+    // 1個ずつ見るときは、相手のセリフ1つ（とその前のト書き）をひとまとまりにする
+    const chunks = [[]];
+    ctx.forEach(l => { chunks[chunks.length - 1].push(l); if (stepping && l.type === "line") chunks.push([]); });
+    if (!levels.has(line)) levels.set(line, levelOf(rec[line.id], settings.level)); // まちがい直しでは同じ段階のまま
+    state = { line, lv: levels.get(line), chunks, dirty: false, done: false, tries: 0, tokens: null, open: new Set(), hinted: new Set(), cur: 0, t: Date.now() };
+    $("#cnt", root).textContent = `段階${state.lv}　${i + 1} / ${queue.length}`; $("#pg", root).style.width = (i / queue.length) * 100 + "%";
     const s = state;
-    try { await ensureYomi(script, [line]); if (s !== state || !alive) return; s.tokens = line.yomi; }
-    catch { s.noYomi = true; s.tokens = [...new Intl.Segmenter("ja", { granularity: "word" }).segment(spoken(line.text))].map(x => [x.segment, "", 1]); }
+    const wait = chunks.length > 1;
+    if (wait) { early = []; feedChunk(); }
+    try { await ensureYomi(script, [line]); if (s !== state || !alive) return; s.ready = line.yomi; }
+    catch { s.noYomi = true; s.ready = [...new Intl.Segmenter("ja", { granularity: "word" }).segment(spoken(line.text))].map(x => [x.segment, "", 1]); }
+    if (s !== state || !alive) return;
+    if (!wait || s.go) begin();
+  }
+  // 相手のセリフをひとつ出す
+  function feedChunk() {
+    const s = state;
+    feed.querySelectorAll(".ln").forEach(n => n.classList.add("old"));
+    s.chunks.shift().forEach(l => add(lineHTML(l)));
+    if (!$('[data-a="step"]', box)) { document.activeElement?.blur?.(); box.innerHTML = `<button class="big line tapzone" data-a="step"></button>`; }
+    $('[data-a="step"]', box).textContent = s.chunks.length > 1 ? "タップで次のセリフ" : "タップで自分の番";
+    down();
+  }
+  function step() {
+    const s = state; if (!s || s.tokens) return;
+    if (s.chunks.length > 1) return feedChunk();
+    if (s.ready) begin(); else s.go = true;
+  }
+  // 自分の番
+  function begin() {
+    const s = state, { line } = s;
+    s.chunks.flat().forEach(l => add(lineHTML(l))); s.chunks = [];
+    s.el = add(`<div class="ln me now"><span class="who">${esc(line.who)}</span><p></p></div>`); s.p = $("p", s.el);
+    s.tokens = s.ready; s.t = Date.now();
     s.note = (line.text.match(/^[（(][^）)]*[）)]/) || [""])[0];
     preset(s); targets(s); draw(); input(); down();
     const q = early; early = []; q.forEach(kana);
   }
-  // 見え方の設定にあわせて、はじめから見せる語を決める
+  // 難しさにあわせて、はじめから見せる語を決める
   function preset(s) {
-    const w = s.tokens.map((t, k) => (canWord(t[0]) ? k : -1)).filter(k => k >= 0);
-    if (settings.view === "all") w.forEach(k => s.open.add(k));
-    if (settings.view === "head" && w.length > 1) s.open.add(w[0]);
-    if (settings.view === "half") w.forEach((k, n) => { if ((n + round) % 2) s.open.add(k); });
+    s.hinted.clear();
+    s.open = settings.mode === "choice" ? (s.lv === 1 ? visible(s.tokens, 4) : new Set()) : visible(s.tokens, s.lv);
   }
   const canWord = t => /[\p{L}\p{N}]/u.test(t);
   function targets(s) {
     s.keys = [];
     s.tokens.forEach((t, k) => { if (settings.flick === "head") { if (t[2] && t[1]) s.keys.push({ k, c: t[1][0], n: 0, prev: "" }); } });
     if (settings.flick !== "head") s.keys = required(s.tokens, settings.strict === "strict");
+    // 見えている言葉は打たなくてよい
+    const hidden = s.keys.filter(q => !s.open.has(q.k)); if (hidden.length) s.keys = hidden; else s.open.clear();
     s.cur = 0;
   }
   function draw(ok) {
@@ -73,13 +102,12 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     else if (settings.mode === "flick" && !s.noYomi) {
       const key = s.keys[s.cur], at = key ? key.k : s.tokens.length;
       s.tokens.forEach((t, k) => {
-        if (k < at) h += esc(t[0]);
-        else if (k === at) { const typed = settings.flick === "head" ? "" : t[1].slice(0, key.n); h += `<span class="typed">${esc(typed)}</span><span class="caret">${s.peek ? esc(key.c) : "&nbsp;"}</span>`; if (s.open.has(k)) h += `<span class="note">${esc(t[0])}</span>`; }
-        else if (s.open.has(k)) h += `<span class="note">${esc(t[0])}</span>`;
-        else if (settings.view !== "none" && !canWord(t[0])) h += esc(t[0]);
+        if (k === at) { const typed = settings.flick === "head" ? "" : t[1].slice(0, key.n); h += `<span class="typed">${esc(typed)}</span><span class="caret">${s.peek ? esc(key.c) : "&nbsp;"}</span>`; if (s.hinted.has(k)) h += `<span class="note">${esc(t[0])}</span>`; }
+        else if (k < at || s.open.has(k)) h += esc(t[0]);
+        else if (s.lv < 5) h += canWord(t[0]) ? `<span class="hole" style="width:${[...t[0]].length}em"></span>` : esc(t[0]);
       });
       h += `<span class="left">あと${s.keys.length - s.cur}</span>`;
-    } else if (settings.view === "none") { let gap = false; s.tokens.forEach((t, k) => { if (s.open.has(k)) { h += esc(t[0]); gap = false; } else if (!gap) { h += `<span class="hole" style="width:3.2em"></span>`; gap = true; } }); }
+    } else if (s.lv === 5 || settings.mode === "choice") { let gap = false; s.tokens.forEach((t, k) => { if (s.open.has(k)) { h += esc(t[0]); gap = false; } else if (!gap) { h += `<span class="hole" style="width:3.2em"></span>`; gap = true; } }); }
     else s.tokens.forEach((t, k) => { h += s.open.has(k) || !canWord(t[0]) ? esc(t[0]) : `<span class="hole" style="width:${[...t[0]].length}em"></span>`; });
     s.p.innerHTML = h;
   }
@@ -89,7 +117,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     s.done = true; stopVoice();
     if (!good) s.dirty = true;
     if (s.dirty) { if (!missed.includes(queue[i])) missed.push(queue[i]); if (round === 1) firstMiss.push(queue[i]); }
-    if (round === 1) { const r = rec[s.line.id] || { ok: 0, ng: 0 }; r.last = s.dirty ? 0 : 1; s.dirty ? r.ng++ : r.ok++; rec[s.line.id] = r; saveRec(); }
+    if (round === 1) { rec[s.line.id] = record(rec[s.line.id], s.lv, !s.dirty); saveRec(); }
     draw(ok); s.el.classList.toggle("ok", good); down();
     if (good) timer = setTimeout(next, wait ?? 420); else nextPanel();
   }
@@ -98,7 +126,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   }
   function hint() {
     const s = state; if (!s || s.done || !s.tokens) return; s.dirty = true;
-    if (settings.mode === "flick" && !s.noYomi) { if (s.peek) return; s.peek = true; const k = s.keys[s.cur]?.k; if (k !== undefined) s.open.add(k); }
+    if (settings.mode === "flick" && !s.noYomi) { if (s.peek) return; s.peek = true; const k = s.keys[s.cur]?.k; if (k !== undefined) s.hinted.add(k); }
     else { const k = s.tokens.findIndex((t, k) => canWord(t[0]) && !s.open.has(k)); if (k < 0) return; s.open.add(k); }
     draw(); down();
   }
@@ -120,11 +148,8 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     if (m === "voice") voicePanel(), listen();
   }
   function cards() {
-    const s = state, len = s.line.text.length, seen = new Set([plain(s.line.text)]);
-    const pool = all.filter(l => l !== s.line).map(l => ({ l, r: (isMine(l, script.roles) ? 0 : 40) + Math.abs(l.text.length - len) * 0.8 + Math.random() * 25 })).sort((a, b) => a.r - b.r);
-    const pick = [s.line]; for (const { l } of pool) { const k = plain(l.text); if (!seen.has(k)) { seen.add(k); pick.push(l); } if (pick.length === 4) break; }
-    for (let a = pick.length - 1; a > 0; a--) { const b = Math.floor(Math.random() * (a + 1)); [pick[a], pick[b]] = [pick[b], pick[a]]; }
-    box.innerHTML = `<div class="cards">${pick.map(l => `<button class="card" data-c="${l === s.line ? 1 : 0}">${esc(spoken(l.text).slice(0, 64))}${spoken(l.text).length > 64 ? "…" : ""}</button>`).join("")}</div>`;
+    const s = state, want = spoken(s.line.text), pool = all.filter(l => l !== s.line).map(l => ({ text: spoken(l.text), mine: isMine(l, script.roles) }));
+    box.innerHTML = `<div class="cards">${choices(want, pool, s.lv).map(t => `<button class="card" data-c="${t === want ? 1 : 0}">${esc(t.slice(0, 64))}${t.length > 64 ? "…" : ""}</button>`).join("")}</div>`;
   }
   // フリック：指ごとに追い、離した瞬間に1文字判定
   const touches = new Map();
@@ -199,21 +224,23 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   function result() {
     state = null; stopVoice(); document.activeElement?.blur?.();
     const total = unit.items.length, good = total - firstMiss.length, sec = Math.round((Date.now() - started) / 1000);
-    play.innerHTML = `<div class="result"><p>${esc(unit.title)}</p><p class="score">${good}<small> / ${total} 一発で言えた</small></p><p class="sub">${Math.floor(sec / 60)}分${sec % 60}秒${round > 1 ? `・まちがい直し ${round - 1}回` : ""}</p>${firstMiss.length ? `<p class="lab">あやしいセリフ</p><ul>${firstMiss.map(q => `<li>${esc(q.line.text)}</li>`).join("")}</ul>` : `<div style="height:20px"></div>`}<div class="stack">${firstMiss.length ? `<button class="big" data-a="weak">あやしい${firstMiss.length}個をもう一周</button><button class="big line" data-a="redo">全部もう一周</button>` : `${nextUnit ? `<button class="big" data-a="nextunit">次へ：${esc(nextUnit.title)}</button>` : ""}<button class="big line" data-a="redo">もう一周</button>`}${firstMiss.length && nextUnit ? `<button class="big line" data-a="nextunit">次へ：${esc(nextUnit.title)}</button>` : ""}<button class="big line" data-a="exit">台本にもどる</button></div></div>`;
+    const up = settings.level === "auto" && !firstMiss.length && unit.items.some(q => (rec[q.line.id]?.c || 0) < 5);
+    const buttons = [firstMiss.length && ["weak", `あやしい${firstMiss.length}個をもう一周`], up && ["redo", "難しくしてもう一周"], nextUnit && ["nextunit", `次へ：${nextUnit.title}`], !up && ["redo", firstMiss.length ? "全部もう一周" : "もう一周"]].filter(Boolean);
+    play.innerHTML = `<div class="result"><p>${esc(unit.title)}</p><p class="score">${good}<small> / ${total} 一発で言えた</small></p><p class="sub">${Math.floor(sec / 60)}分${sec % 60}秒${round > 1 ? `・まちがい直し ${round - 1}回` : ""}</p>${firstMiss.length ? `<p class="lab">あやしいセリフ</p><ul>${firstMiss.map(q => `<li>${esc(q.line.text)}</li>`).join("")}</ul>` : `<div style="height:20px"></div>`}<div class="stack">${buttons.map(([k, t], n) => `<button class="big${n ? " line" : ""}" data-a="${k}">${esc(t)}</button>`).join("")}<button class="big line" data-a="exit">台本にもどる</button></div></div>`;
   }
   function restart(items) {
     quit(); practice(root, { script, unit: { ...unit, items }, rec, saveRec, nextUnit, onExit, onNext });
   }
   function options() {
     const sel = (k, n, o) => `<label class="f">${n}<select data-s="${k}">${o.map(([v, t]) => `<option value="${v}"${settings[k] === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>`;
-    sheet(`<h2>稽古の設定</h2>${sel("view", "自分のセリフの見え方", [["none", "全部かくす"], ["head", "最初の言葉だけ見せる"], ["half", "半分だけ見せる"], ["all", "全部見せる"]])}${sel("flick", "フリックで打つ量", [["all", "全部打つ"], ["head", "文節の頭の1文字だけ（速い）"]])}${sel("strict", "判定のきびしさ", [["loose", "ゆるめ（言い回しが少し違ってもOK）"], ["normal", "ふつう（！や…、伸ばしの数は気にしない）"], ["strict", "きっちり（伸ばしの数まで一字一句）"]])}<p class="sub" style="margin:14px 0">フリックの濁点・小さい文字は、打たなくても正解になります（「が」は「か」でOK）。「なぁぁぁ」「ああああ」「ー」などの伸ばしは、いくつ打っても、省いても大丈夫です。</p><button class="big" data-close>閉じる</button>`,
-      d => d.querySelectorAll("select").forEach(x => (x.onchange = () => { setting(x.dataset.s, x.value); if (state && !state.done && state.tokens) { stopVoice(); state.open.clear(); state.peek = false; preset(state); targets(state); draw(); input(); } })));
+    sheet(`<h2>稽古の設定</h2>${sel("pace", "相手のセリフ", [["fast", "一気に出して、すぐ自分の番"], ["step", "1個ずつタップで見ていく"]])}${sel("level", "難易度", [["auto", "自動（言えたら上がる）"], ...LEVELS.map(l => [String(l.n), `段階${l.n}　${l.hide}`])])}${sel("flick", "フリックで打つ量", [["all", "かくれた所を全部打つ"], ["head", "文節の頭の1文字だけ（速い）"]])}${sel("strict", "判定のきびしさ", [["loose", "ゆるめ（言い回しが少し違ってもOK）"], ["normal", "ふつう（！や…、伸ばしの数は気にしない）"], ["strict", "きっちり（伸ばしの数まで一字一句）"]])}<p class="sub" style="margin:14px 0">フリックの濁点・小さい文字は、打たなくても正解になります（「が」は「か」でOK）。「なぁぁぁ」「ああああ」「ー」などの伸ばしは、いくつ打っても、省いても大丈夫です。</p><button class="big" data-close>閉じる</button>`,
+      d => d.querySelectorAll("select").forEach(x => (x.onchange = () => { setting(x.dataset.s, x.value); if (x.dataset.s === "pace") { if (state && !state.tokens && x.value === "fast") { if (state.ready) begin(); else state.chunks = [state.chunks.flat()], state.go = true; } return; } if (x.dataset.s === "level") levels.clear(); if (state && !state.done && state.tokens) { stopVoice(); state.peek = false; if (x.dataset.s === "level") { levels.clear(); levels.set(state.line, (state.lv = levelOf(rec[state.line.id], x.value))); $("#cnt", root).textContent = `段階${state.lv}　${i + 1} / ${queue.length}`; } preset(state); targets(state); draw(); input(); } })));
   }
   function quit() { alive = false; clearTimeout(timer); stopVoice(); state = null; wake?.release(); window.visualViewport?.removeEventListener("resize", fit); window.visualViewport?.removeEventListener("scroll", fit); document.removeEventListener("keydown", keys); root.onclick = null; }
 
   root.onclick = e => {
     const mode = e.target.closest("[data-mode]"), card = e.target.closest("[data-c]"), a = e.target.closest("[data-a]")?.dataset.a, s = state;
-    if (mode) { setting("mode", mode.dataset.mode); $("#tabs", root).innerHTML = modeTabs(settings.mode); if (s && !s.done && s.tokens) { stopVoice(); targets(s); draw(); input(); } return; }
+    if (mode) { setting("mode", mode.dataset.mode); $("#tabs", root).innerHTML = modeTabs(settings.mode); if (s && !s.done && s.tokens) { stopVoice(); preset(s); targets(s); draw(); input(); } return; }
     if (card) { if (!s || s.done) return; if (card.dataset.c === "1") { card.classList.add("hit"); finish(true); } else { s.dirty = true; card.classList.add("ng"); card.disabled = true; navigator.vibrate?.(30); } return; }
     if (a === "exit") { quit(); onExit(); }
     else if (a === "opt") options();
@@ -226,18 +253,19 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     else if (a === "again") { draw(); listen(); }
     else if (a === "mic") listen();
     else if (a === "check") check(true);
+    else if (a === "step") step();
     else if (a === "back") { if (i > 0) { missed = missed.filter(q => q !== queue[i - 1]); i--; feed.innerHTML = ""; show(); } }
     else if (a === "weak") restart(firstMiss);
     else if (a === "redo") restart(unit.full || unit.items);
     else if (a === "nextunit") { quit(); onNext(); }
-    else if (s?.done && timer && e.target.closest(".feed")) next();
+    else if (e.target.closest(".feed")) { if (s?.done && timer) next(); else if (s && !s.tokens) step(); }
   };
   const keys = e => {
     if ($("#sheet").open) return;
     const press = a => { const b = $(`[data-a="${a}"]`, box); if (b) { e.preventDefault(); b.click(); return true; } };
     if (e.target.id === "kb") { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); check(true); } return; }
-    if (e.key === "Enter" || e.key === " ") press("next") || press("open") || press("good") || press("mic");
-    if (/^[1-4]$/.test(e.key)) box.querySelectorAll(".card")[+e.key - 1]?.click();
+    if (e.key === "Enter" || e.key === " ") press("step") || press("next") || press("open") || press("good") || press("mic");
+    if (/^[1-5]$/.test(e.key)) box.querySelectorAll(".card")[+e.key - 1]?.click();
   };
   document.addEventListener("keydown", keys);
   root.addEventListener("leave", quit, { once: true });
