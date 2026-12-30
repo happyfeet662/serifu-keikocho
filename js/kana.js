@@ -136,3 +136,34 @@ export function judge(tokens, inputKana, strict = false) {
   return { score: Math.max(0, 1 - dist / a.out.length), ok, tail: hit.slice(-2).every(Boolean) };
 }
 export const plain = s => toHira(s.normalize("NFKC")).toLowerCase().replace(/[^\p{L}\p{N}ー]/gu, "");
+
+// 打ち終わった文字列を、答えの並び keys（required の結果。opt は見えているので打たなくてもよい字）と比べる
+// 返り値: score、bad（入力の何文字目がちがうか）、at（最初にちがう場所）、miss（足りない key の番号）
+export function compare(keys, input) {
+  const a = keys, b = [...toHira(input)], n = a.length, m = b.length, w = m + 1, d = new Uint16Array((n + 1) * w);
+  const del = i => (a[i].opt ? 0 : 1), ins = (i, j) => (!/[\u3041-\u3096ー]/.test(b[j]) || (i > 0 && isStretch(b[j], a[i - 1])) ? 0 : 1);
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) {
+    if (!i && !j) continue;
+    let v = 65535;
+    if (i) v = Math.min(v, d[(i - 1) * w + j] + del(i - 1));
+    if (j) v = Math.min(v, d[i * w + j - 1] + ins(i, j - 1));
+    if (i && j) v = Math.min(v, d[(i - 1) * w + j - 1] + (kanaOk(b[j - 1], a[i - 1].c, a[i - 1].prev) ? 0 : 1));
+    d[i * w + j] = v;
+  }
+  const bad = new Array(m).fill(false), miss = []; let at = m;
+  for (let i = n, j = m; i > 0 || j > 0;) {
+    const v = d[i * w + j], ok = i && j && kanaOk(b[j - 1], a[i - 1].c, a[i - 1].prev);
+    if (ok && v === d[(i - 1) * w + j - 1]) { i--; j--; }
+    else if (j && ins(i, j - 1) === 0 && v === d[i * w + j - 1]) j--;
+    else if (i && del(i - 1) === 0 && v === d[(i - 1) * w + j]) i--;
+    else if (i && v === d[(i - 1) * w + j] + 1) { miss.push(i - 1); at = j; i--; } // 打ちちがいより、打ち足りないとみなす
+    else if (i && j && v === d[(i - 1) * w + j - 1] + 1) { if (!a[i - 1].opt) miss.push(i - 1); bad[j - 1] = true; at = j; i--; j--; }
+    else { bad[j - 1] = true; at = j; j--; }
+  }
+  const need = a.filter(k => !k.opt).length || 1;
+  return { score: Math.max(0, 1 - d[n * w + m] / need), dist: d[n * w + m], bad, at, miss: miss.reverse() };
+}
+
+// 「゛゜小」：直前の字を か→が、は→ば→ぱ、つ→っ→づ のように切りかえる
+const TURN = ["かが", "きぎ", "くぐ", "けげ", "こご", "さざ", "しじ", "すず", "せぜ", "そぞ", "ただ", "ちぢ", "つっづ", "てで", "とど", "はばぱ", "ひびぴ", "ふぶぷ", "へべぺ", "ほぼぽ", "やゃ", "ゆゅ", "よょ", "あぁ", "いぃ", "うぅゔ", "えぇ", "おぉ", "わゎ"];
+export const turn = c => { const r = TURN.find(x => x.includes(c)); return r ? r[(r.indexOf(c) + 1) % r.length] : c; };

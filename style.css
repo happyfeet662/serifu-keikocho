@@ -73,9 +73,8 @@ h1,h2,h3,p{margin:0}
 .ln .note{color:var(--sub);font-size:14px}
 .hole{display:inline-block;height:1.05em;min-width:.6em;vertical-align:-.15em;margin:0 1px;border-bottom:2px solid var(--hole)}
 .miss{color:var(--red);text-decoration:underline wavy;text-underline-offset:4px}
-.typed{border-bottom:2px solid var(--ink)}
-.caret{display:inline-block;min-width:1em;border-bottom:3px solid var(--ink);color:var(--red);text-align:center}
-.left{font:12px var(--sans);color:var(--sub);margin-left:8px;white-space:nowrap}
+.buf{display:block;min-height:1.7em;padding-top:4px;overflow-wrap:anywhere}.buf .note{margin-left:4px}
+.caret{display:inline-block;width:2px;height:1.15em;margin:0 -1px;vertical-align:-.2em;background:var(--ink);animation:pulse 1.1s infinite}
 .heard{font:14px/1.6 var(--sans);color:var(--sub);margin-top:4px}
 .panel{flex:none;background:var(--desk);border-top:1px solid var(--line);padding:0 8px calc(6px + env(safe-area-inset-bottom))}
 .tools{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:44px;padding:0 4px}
@@ -89,10 +88,11 @@ h1,h2,h3,p{margin:0}
 .card.ng{color:var(--sub);text-decoration:line-through;animation:shake .22s}
 @keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
 .shake{animation:shake .2s}
-.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;touch-action:none;user-select:none;-webkit-user-select:none;margin-bottom:4px}
+.pad{display:grid;grid-template-columns:repeat(3,1fr) .86fr;gap:6px;touch-action:none;user-select:none;-webkit-user-select:none;margin-bottom:4px}
 .key{position:relative;height:min(58px,8vh);background:var(--key);border-radius:7px;box-shadow:0 1px 0 var(--line);font-size:24px;display:grid;place-items:center;touch-action:none;-webkit-touch-callout:none}
 .key small{position:absolute;font-size:10px;color:var(--sub)}
 .key .l{left:7px}.key .r{right:7px}.key .u{top:2px}.key .d{bottom:2px}
+.op{grid-column:4;display:grid;place-items:center;border-radius:7px;font-weight:700;font-size:16px;cursor:pointer;touch-action:none;-webkit-touch-callout:none}.del{grid-row:1/3;background:var(--key);box-shadow:0 1px 0 var(--line)}.go{grid-row:3/5;background:var(--ink);color:var(--on-ink)}.op.on{opacity:.55}.key[data-k="゛゜小"]{font-size:18px}
 .key.on{background:var(--ink);color:var(--on-ink)}.key.on small{visibility:hidden}
 .kb{display:flex;gap:8px;align-items:flex-end;margin-bottom:6px}
 .kb textarea{flex:1;min-width:0;height:54px;resize:none;font-size:17px;line-height:1.4;padding:13px 12px;border:1px solid var(--line);border-radius:7px;background:var(--key)}
