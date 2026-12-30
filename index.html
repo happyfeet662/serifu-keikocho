@@ -20,6 +20,14 @@
 <dialog id="sheet"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <input type="file" id="file" accept="application/pdf,image/*" multiple hidden>
+<script>
+// 更新の直後に古いファイルが混ざって開けないときは、取り直してから一度だけ開き直す
+window.addEventListener("error", function () {
+  if (document.getElementById("app").firstChild || sessionStorage.getItem("serifu:retry")) return;
+  sessionStorage.setItem("serifu:retry", "1");
+  Promise.all(["main", "ui", "db", "practice", "level", "structure", "variants", "kana", "yomi", "yomi-worker", "importer", "layout", "pdftext"].map(function (n) { return fetch("js/" + n + ".js", { cache: "reload" }); }).concat(fetch("style.css", { cache: "reload" }))).finally(function () { location.reload(); });
+}, true);
+</script>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

@@ -81,7 +81,8 @@ const row = (u, k, cls = "") => { const c = q => rec[q.line.id]?.c || 0, ok = u.
 let showAll = false, rolesOpen = true;
 async function openScript(id) {
   const same = script?.id === id; script = same ? script : await db.get("scripts", id); if (!script) return go("");
-  if (!same) { showAll = false; rolesOpen = !script.roles.length; }
+  { const has = new Set(roleCounts().map(r => r[0])); script.roles = script.roles.filter(r => has.has(r)); }
+  if (!same || !script.roles.length) { showAll = false; rolesOpen = !script.roles.length; }
   if (script.notSame) { script.variants = [...(script.variants || []), ...script.notSame.map(k => ({ pair: k.split("|"), to: "", was: {}, had: [] }))]; delete script.notSame; }
   rec = (await db.get("records", id)) || {};
   script.used = Date.now(); db.put("scripts", script);
@@ -208,7 +209,13 @@ async function editor(id) {
         done();
       };
       if (b) $("#jo", d).onclick = () => { const p = s.lines[b - 1]; p.text += $("#tx", d).value.trim(); if (l.refs) p.refs = [...(p.refs || []), ...l.refs]; s.lines.splice(b, 1); done(); };
-      $("#ad", d).onclick = async () => { s.lines.splice(b + 1, 0, { id: uid(), type: "line", who: l.who || "", text: "" }); await save(); draw(); lineSheet(a, b + 1); };
+      // 空のまま閉じた行は残さない
+      d.addEventListener("close", async () => { const k = s.lines.indexOf(l); if (!l.text && k >= 0) { s.lines.splice(k, 1); await save(); draw(); } }, { once: true });
+      $("#ad", d).onclick = async () => {
+        const text = $("#tx", d).value.replace(/\s*\n\s*/g, "").trim(); if (!text) return toast("先にこの行の文を入れてください");
+        if (ty.value !== "scene") { l.type = ty.value; l.text = text; l.who = ty.value === "line" ? $("#wh", d).value.trim() || "？" : undefined; }
+        s.lines.splice(b + 1, 0, { id: uid(), type: "line", who: l.who || "", text: "" }); await save(); draw(); lineSheet(a, b + 1);
+      };
       $("#rm", d).onclick = () => { s.lines.splice(b, 1); done(); };
     });
   }
@@ -244,5 +251,5 @@ function route() {
 }
 window.addEventListener("hashchange", route);
 window.addEventListener("popstate", () => { if (inPlay) { inPlay = false; app.dispatchEvent(new Event("leave")); route(); } });
-route();
+route(); sessionStorage.removeItem("serifu:retry");
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

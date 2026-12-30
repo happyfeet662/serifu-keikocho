@@ -29,7 +29,7 @@ let worker = null, seq = 0; const wait = new Map();
 export function tokenize(texts) {
   if (!worker) {
     worker = new Worker(new URL("./yomi-worker.js", import.meta.url));
-    worker.onmessage = ({ data }) => { const w = wait.get(data.id); wait.delete(data.id); data.error ? w.ng(new Error(data.error)) : w.ok(data.out.map(shape)); };
+    worker.onmessage = ({ data }) => { if (data.error) { worker?.terminate(); worker = null; for (const [i, x] of wait) if (i !== data.id) { wait.delete(i); x.ng(new Error(data.error)); } } const w = wait.get(data.id); wait.delete(data.id); data.error ? w.ng(new Error(data.error)) : w.ok(data.out.map(shape)); };
     worker.onerror = e => { for (const w of wait.values()) w.ng(new Error(e.message || "よみがな辞書を読み込めません")); wait.clear(); worker = null; };
   }
   const id = ++seq;

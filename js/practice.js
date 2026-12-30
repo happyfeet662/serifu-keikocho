@@ -1,6 +1,6 @@
 import { $, esc, toast, sheet, modeTabs } from "./ui.js";
 import { settings, setting, put } from "./db.js";
-import { tokenize, kanaOf, spoken } from "./yomi.js";
+import { tokenize, spoken } from "./yomi.js";
 import { judge, plain, required, compare, turn } from "./kana.js";
 import { LEVELS, SHOW, levelOf, record, visible, choices } from "./level.js";
 
@@ -14,6 +14,10 @@ const PASS = { voice: { loose: 0.62, normal: 0.78, strict: 0.92 }, key: { loose:
 const FL = { あ: "あいうえお", か: "かきくけこ", さ: "さしすせそ", た: "たちつてと", な: "なにぬねの", は: "はひふへほ", ま: "まみむめも", や: "や（ゆ）よ", ら: "らりるれろ", わ: "わをんー〜", "、": "、。？！…" };
 const PAD = ["あ", "か", "さ", "た", "な", "は", "ま", "や", "ら", "゛゜小", "わ", "、"];
 const recognizer = () => window.SpeechRecognition || window.webkitSpeechRecognition;
+
+// Androidでは、同じ言葉が少しずつ伸びながら何度も届くことがあるので重ねない
+const android = /Android/.test(navigator.userAgent);
+const joinHeard = a => a.reduce((o, t) => (o && t.startsWith(o) && (android || t.length > o.length) ? t : o + t), "");
 
 export async function ensureYomi(script, lines) {
   const need = lines.filter(l => !l.yomi || l.yomiOf !== l.text);
@@ -33,7 +37,9 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   const feed = $("#feed", root), box = $("#in", root), play = $(".play", root);
   const fit = () => { const v = window.visualViewport; if (v) { play.style.setProperty("--vh", v.height + "px"); play.style.top = v.offsetTop + "px"; feed.scrollTop = feed.scrollHeight; } };
   window.visualViewport?.addEventListener("resize", fit); window.visualViewport?.addEventListener("scroll", fit); fit();
-  let wake; navigator.wakeLock?.request("screen").then(w => (alive ? (wake = w) : w.release())).catch(() => {});
+  let wake, ahead = false;
+  const awake = () => { if (!document.hidden) navigator.wakeLock?.request("screen").then(w => (alive ? (wake = w) : w.release())).catch(() => {}); };
+  awake(); document.addEventListener("visibilitychange", awake);
 
   const down = () => requestAnimationFrame(() => (feed.scrollTop = feed.scrollHeight));
   const add = html => { feed.insertAdjacentHTML("beforeend", html); while (feed.children.length > 50) feed.firstChild.remove(); return feed.lastElementChild; };
@@ -105,9 +111,9 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     else s.tokens.forEach((t, k) => { h += s.open.has(k) || !canWord(t[0]) ? esc(t[0]) : `<span class="hole" style="width:${[...t[0]].length}em"></span>`; });
     if (!s.done && settings.mode === "flick" && !s.noYomi) {
       const caret = '<i class="caret"></i>', cs = s.buf.map((x, n) => `${n === s.pos ? caret : ""}<span data-n="${n}"${x.bad ? ' class="miss"' : ""}>${esc(x.c)}</span>`).join("");
-      h += `<span class="buf">${cs}${s.pos >= s.buf.length ? caret : ""}${s.buf.length ? "" : `<span class="note">${s.lv < 5 ? "かくれた所を打つ" : "セリフを打つ"}</span>`}</span>${s.note2 ? `<span class="heard">${s.note2}</span>` : ""}`;
+      h += `<span class="buf">${cs}${s.pos >= s.buf.length ? caret : ""}${s.buf.length ? "" : `<span class="note">${settings.flick === "head" ? "文節の頭を1文字ずつ打つ" : s.lv < 5 ? "かくれた所を打つ" : "セリフを打つ"}</span>`}</span>${s.note2 ? `<span class="heard">${s.note2}</span>` : ""}`;
     }
-    if (!s.done && settings.mode === "key" && s.note2) h += `<div class="heard">${s.note2}</div>`;
+    if (!s.done && (settings.mode === "key" || settings.mode === "voice") && s.note2) h += `<div class="heard">${s.note2}</div>`;
     s.p.innerHTML = h;
   }
   const next = () => { clearTimeout(timer); timer = 0; i++; show(); };
@@ -117,14 +123,15 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     if (!good) s.dirty = true;
     if (s.dirty && !missed.includes(queue[i])) missed.push(queue[i]);
     rec[s.line.id] = record(rec[s.line.id], s.lv, !s.dirty); saveRec();
+    const kb = settings.mode === "key" && good && $("#kb", box); if (kb) { kb.value = ""; kb.style.height = ""; ahead = true; } // すぐ次を打ち始めても消えないように
     draw(ok); s.el.classList.toggle("ok", good); down();
     if (good) timer = setTimeout(next, wait ?? 420); else nextPanel();
   }
-  function nextPanel(again) {
-    box.innerHTML = `<div class="${again ? "two" : ""}">${again ? '<button class="big line" data-a="again">もう一回</button>' : ""}<button class="big" data-a="next">次へ</button></div>`;
+  function nextPanel() {
+    box.innerHTML = `<button class="big" data-a="next">次へ</button>`;
   }
   function hint() {
-    const s = state; if (!s || s.done || !s.tokens) return; s.dirty = true;
+    const s = state; if (!s || s.done || !s.tokens || s.shown) return; s.dirty = true;
     let k = -1;
     if (settings.mode === "flick" && !s.noYomi) { const r = compare(s.keys, s.buf.map(x => x.c).join("")), q = r.miss[0]; if (q !== undefined) k = s.keys[q].k; }
     if (k < 0) k = s.tokens.findIndex((t, k) => canWord(t[0]) && !s.open.has(k));
@@ -145,7 +152,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     }
     if (m === "key") {
       if (!$("textarea", box)) { box.innerHTML = `<div class="kb"><textarea id="kb" rows="1" placeholder="セリフを入力" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" aria-label="セリフを入力"></textarea><button data-a="check">決定</button></div>`; }
-      const t = $("#kb", box); t.value = ""; t.style.height = ""; t.focus({ preventScroll: true });
+      const t = $("#kb", box); if (!ahead) { t.value = ""; t.style.height = ""; } ahead = false; t.focus({ preventScroll: true });
     }
     if (m === "voice") voicePanel(), listen();
   }
@@ -188,7 +195,8 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   const wrongs = (s, r) => { const k = new Set(r.miss.map(q => s.keys[q].k)); return s.tokens.map((_, n) => !k.has(n)); };
   function decide() {
     const s = state; if (!s?.keys || s.done || settings.mode !== "flick") return;
-    const text = s.buf.map(x => x.c).join(""); if (!/[\u3041-\u3096]/.test(text)) return;
+    const text = s.buf.map(x => x.c).join(""); if (!text && s.keys.every(q => q.opt)) return finish(true); // ヒントで全部見えたとき
+    if (!/[\u3041-\u3096]/.test(text)) return;
     const r = compare(s.keys, text);
     if (passed(r.score, r.dist, 1)) return finish(true, wrongs(s, r), r.dist ? 1100 : 320);
     s.dirty = true; s.buf.forEach((x, n) => (x.bad = r.bad[n])); s.pos = r.at;
@@ -196,52 +204,60 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     draw(); down(); s.p.classList.remove("shake"); void s.p.offsetWidth; s.p.classList.add("shake"); navigator.vibrate?.(30);
   }
   // キーボード
-  async function check() {
-    const s = state, t = $("#kb", box); if (!s?.tokens || s.done || !t || !t.value.trim()) return;
-    const v = t.value, want = spoken(s.line.text);
-    if ([want, s.tokens.map((x, n) => (s.open.has(n) ? "" : x[0])).join("")].some(x => plain(x) === plain(v))) return finish(true);
+  // 打った文・話した文を答えと比べる。合っていれば次へ、ちがえば true を返して直してもらう
+  async function grade(v, voiced) {
+    const s = state, want = spoken(s.line.text);
+    if ([want, s.tokens.map((x, n) => (s.open.has(n) ? "" : x[0])).join("")].some(x => plain(x) === plain(v))) { finish(true); return false; }
     let w = null; try { w = (await tokenize([v]))[0]; } catch {}
-    if (s !== state || s.done) return;
+    if (s !== state || s.done) return false;
     let html = esc(v), bad = true;
     if (w && !s.noYomi) {
       const k = w.map(x => x[1]).join(""), r = judge(s.tokens, k, settings.strict === "strict"), part = compare(s.keys, k);
-      if (passed(part.score, part.dist, 2) && part.score >= r.score) return finish(true, wrongs(s, part), part.dist ? 1100 : 420); // かくれた所だけ打ったとき
-      if (passed(r.score, (1 - r.score) * s.keys.length, 2)) return finish(true, r.ok, r.score > 0.99 ? 420 : 1100);
+      const need = s.keys.filter(q => !q.opt).length, good = voiced ? (x, d) => x >= PASS.voice[settings.strict] && (settings.strict === "loose" || d <= Math.max(2, need * 0.1)) : (x, d) => passed(x, d, 2); // 声は聞きまちがいがあるので、少し広めに見る
+      if (good(part.score, part.dist) && part.score >= r.score) { finish(true, wrongs(s, part), part.dist ? 1100 : 420); return false; } // かくれた所だけのとき
+      if (good(r.score, (1 - r.score) * s.keys.length)) { finish(true, r.ok, r.score > 0.99 ? 420 : 1100); return false; }
       let n = 0; bad = part.bad.some(Boolean);
       html = w.map(x => { const m = [...x[1]].length, ng = part.bad.slice(n, (n += m)).some(Boolean); return ng ? `<span class="miss">${esc(x[0])}</span>` : esc(x[0]); }).join("");
     }
-    // 打った文は残したまま、直してもらう
-    s.dirty = true; s.note2 = `${html}<br>${bad ? (w && !s.noYomi ? "赤い所がちがいます。直して決定" : "ちがいます。直して決定") : "言葉が足りません。続きを打って決定"}`;
+    const fix = voiced ? "言い直して決定" : "直して決定";
+    s.dirty = true; s.note2 = `${html}<br>${bad ? `${w && !s.noYomi ? "赤い所が" : ""}ちがいます。${fix}` : `言葉が足りません。続きを${voiced ? "話して" : "打って"}決定`}`;
     draw(); down(); s.p.classList.remove("shake"); void s.p.offsetWidth; s.p.classList.add("shake"); navigator.vibrate?.(30);
-    if (document.activeElement !== t) t.focus({ preventScroll: true });
+    return true;
+  }
+  async function check() {
+    const s = state, t = $("#kb", box); if (!s?.tokens || s.done || !t || !t.value.trim()) return;
+    if (await grade(t.value) && s === state && document.activeElement !== t) t.focus({ preventScroll: true }); // 打った文は残したまま
   }
   // 長い文は入力欄を広げて見えるようにする
   box.addEventListener("input", e => { const t = e.target; if (t.id !== "kb") return; t.style.height = "54px"; t.style.height = Math.min(t.scrollHeight + 2, 128) + "px"; });
   // 「決定」を押してもスマホのキーボードが閉じないようにする
   box.addEventListener("mousedown", e => { if (e.target.closest('[data-a="check"]')) e.preventDefault(); });
   // 声
-  function voicePanel(msg = "", live = false) { box.innerHTML = `<div class="voice"><b class="${live ? "live" : ""}">${live ? "聞いています" : "声で答える"}</b><span id="vt">${esc(msg)}</span></div>${live ? "" : '<button class="big" data-a="mic">話す</button>'}`; }
+  // 話している間は文字にするだけ。判定は「決定」を押したときだけ
+  function voicePanel(msg = "", live = false) {
+    const t = state?.said || "", b = (a, n, line) => `<button class="big${line ? " line" : ""}" data-a="${a}">${n}</button>`;
+    box.innerHTML = `<div class="voice"><b class="${live ? "live" : ""}">${live ? "聞いています" : "声で答える"}</b><span id="vt">${esc(msg || t)}</span></div><div class="vb">${live ? b("mic", "言い直す", 1) : t ? b("mic", "言い直す", 1) + b("more", "続きを話す", 1) : b("mic", "話す", 1)}${live || t ? b("say", "決定") : ""}</div>`;
+  }
   function stopVoice() { if (voice) { const v = voice; voice = null; v.dead = true; try { v.r.abort(); } catch {} } }
+  async function say() {
+    const s = state; if (!s?.tokens || s.done || !s.said) return;
+    stopVoice(); voicePanel();
+    await grade(s.said, true);
+  }
   let last = 0;
-  function listen() {
-    const Rec = recognizer();
+  // more: これまでの言葉に続けて聞く
+  function listen(more) {
+    const Rec = recognizer(), s = state; if (!s || s.done) return;
+    if (!more) s.said = "";
     if (!Rec) { voicePanel("このブラウザは音声入力に対応していません。iPhoneはSafari、AndroidはChromeで開いてください。"); return; }
     stopVoice();
-    const s = state, r = new Rec(), v = (voice = { r, text: "" });
+    const r = new Rec(), v = (voice = { r }), before = s.said;
     r.lang = "ja-JP"; r.interimResults = true; r.continuous = true; r.maxAlternatives = 1;
     voicePanel("", true);
-    let n = 0, quiet = 0;
-    const weigh = async end => {
-      const k = ++n, text = v.text; if (!text) return;
-      let kn; try { kn = await kanaOf(text); } catch { kn = text; }
-      if (v.dead || s !== state || s.done || k !== n) return;
-      const q = judge(s.tokens, kn, settings.strict === "strict"), pass = PASS.voice[settings.strict];
-      if (q.score >= pass && (q.tail || q.score > 0.95 || end)) { stopVoice(); return finish(true, q.ok, q.score > 0.95 ? 420 : 1000); }
-      if (end) { stopVoice(); s.dirty = true; s.done = true; draw(q.ok); s.done = false; s.p.insertAdjacentHTML("beforeend", `<div class="heard">聞こえた言葉：${esc(text)}</div>`); s.wrong = q.ok; nextPanel(true); down(); }
-    };
-    r.onresult = e => { if (v.dead) return; v.text = [...e.results].map(x => x[0].transcript).join(""); const t = $("#vt", box); if (t) t.textContent = v.text; clearTimeout(quiet); quiet = setTimeout(() => weigh(true), 1600); weigh(false); };
+    r.onresult = e => { if (v.dead) return; s.said = before + joinHeard([...e.results].map(x => x[0].transcript)); const t = $("#vt", box); if (t) t.textContent = s.said; };
     r.onerror = e => { if (v.dead) return; if (/not-allowed|service/.test(e.error)) { v.dead = true; voice = null; voicePanel("マイクを使えません。ブラウザの設定でマイクを許可してください。"); } };
-    r.onend = () => { if (v.dead) return; clearTimeout(quiet); if (v.text) weigh(true); else { voice = null; if (Date.now() - last > 2500 && s === state && !document.hidden) listen(); else voicePanel("声が聞こえませんでした。"); } };
+    // 間があくと端末が聞くのをやめるので、決定までは続けて聞く
+    r.onend = () => { if (v.dead) return; voice = null; if (s !== state || s.done) return; if (Date.now() - last > 2500 && !document.hidden) listen(true); else voicePanel(s.said ? "" : "声が聞こえませんでした。"); };
     const go = tries => { if (v.dead) return; try { last = Date.now(); r.start(); } catch { tries ? setTimeout(() => go(tries - 1), 150) : voicePanel("もう一度「話す」を押してください。"); } };
     go(4);
   }
@@ -266,7 +282,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     sheet(`<h2>稽古の設定</h2>${sel("pace", "相手のセリフ", [["fast", "一気に出して、すぐ自分の番"], ["step", "1個ずつタップで見ていく"]])}${sel("level", "難易度", [["auto", "自動（言えたら上がる）"], ...LEVELS.map(l => [String(l.n), `段階${l.n}　${l.hide}`])])}${sel("flick", "フリックで打つ量", [["all", "かくれた所を全部打つ"], ["head", "文節の頭の1文字だけ（速い）"]])}${sel("strict", "判定のきびしさ", [["loose", "ゆるめ（言い回しが少し違ってもOK）"], ["normal", "ふつう（！や…、伸ばしの数は気にしない）"], ["strict", "きっちり（伸ばしの数まで一字一句）"]])}<p class="sub" style="margin:14px 0">フリックの濁点・小さい文字は、打たなくても正解になります（「が」は「か」でOK）。「なぁぁぁ」「ああああ」「ー」などの伸ばしは、いくつ打っても、省いても大丈夫です。</p><button class="big" data-close>閉じる</button>`,
       d => d.querySelectorAll("select").forEach(x => (x.onchange = () => { setting(x.dataset.s, x.value); if (x.dataset.s === "pace") { if (state && !state.tokens && x.value === "fast") { if (state.ready) begin(); else state.chunks = [state.chunks.flat()], state.go = true; } return; } if (x.dataset.s === "level") levels.clear(); if (state && !state.done && state.tokens) { stopVoice(); if (x.dataset.s === "level") { state.cards = null; levels.clear(); levels.set(state.line, (state.lv = levelOf(rec[state.line.id], x.value))); $("#cnt", root).textContent = `段階${state.lv}　${i + 1} / ${queue.length}`; } preset(state); targets(state); draw(); input(); } })));
   }
-  function quit() { alive = false; clearTimeout(timer); unhold(); ["pointerup", "pointercancel"].forEach(n => window.removeEventListener(n, unhold)); stopVoice(); state = null; wake?.release(); window.visualViewport?.removeEventListener("resize", fit); window.visualViewport?.removeEventListener("scroll", fit); document.removeEventListener("keydown", keys); root.onclick = null; }
+  function quit() { alive = false; clearTimeout(timer); unhold(); document.removeEventListener("visibilitychange", awake); ["pointerup", "pointercancel"].forEach(n => window.removeEventListener(n, unhold)); stopVoice(); state = null; wake?.release(); window.visualViewport?.removeEventListener("resize", fit); window.visualViewport?.removeEventListener("scroll", fit); document.removeEventListener("keydown", keys); root.onclick = null; }
 
   root.onclick = e => {
     const mode = e.target.closest("[data-mode]"), card = e.target.closest("[data-c]"), a = e.target.closest("[data-a]")?.dataset.a, s = state;
@@ -280,9 +296,10 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     else if (a === "open") { if (!s?.tokens || s.done) return; s.shown = true; s.done = true; draw(); s.done = false; down(); box.innerHTML = `<div class="two"><button class="big line" data-a="ng">まだ</button><button class="big" data-a="good">言えた</button></div>`; }
     else if (a === "good") finish(true, null, 0);
     else if (a === "ng") { finish(false); next(); }
-    else if (a === "next") { if (s && !s.done) { finish(false, s.wrong); } next(); }
-    else if (a === "again") { draw(); listen(); }
-    else if (a === "mic") listen();
+    else if (a === "next") { if (s && !s.done) { finish(false); } next(); }
+    else if (a === "mic") { if (s) { s.note2 = ""; draw(); listen(); } }
+    else if (a === "more") listen(true);
+    else if (a === "say") say();
     else if (a === "check") check();
     else if (a === "step") step();
     else if (a === "back") { if (i > 0) { missed = missed.filter(q => q !== queue[i - 1]); i--; feed.innerHTML = ""; show(); } }
@@ -295,7 +312,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     const press = a => { const b = $(`[data-a="${a}"]`, box); if (b) { e.preventDefault(); b.click(); return true; } };
     if (e.target.id === "kb") { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); check(); } return; }
     if (settings.mode === "flick" && state?.keys && !state.done) { if (e.key === "Backspace") { e.preventDefault(); return erase(); } if (e.key === "Enter") { e.preventDefault(); return decide(); } }
-    if (e.key === "Enter" || e.key === " ") press("step") || press("next") || press("open") || press("good") || press("mic");
+    if (e.key === "Enter" || e.key === " ") press("step") || press("next") || press("open") || press("good") || press("say") || press("mic");
     if (/^[1-4]$/.test(e.key)) box.querySelectorAll(".card")[+e.key - 1]?.click();
   };
   document.addEventListener("keydown", keys);

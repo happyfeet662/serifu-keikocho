@@ -3,7 +3,8 @@ export const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;"
 let tt; export function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("on"); clearTimeout(tt); tt = setTimeout(() => t.classList.remove("on"), 3200); }
 export function sheet(html, wire) {
   const d = $("#sheet"); d.innerHTML = html; if (!d.open) d.showModal(); d.scrollTop = 0;
-  d.onclick = e => { if (e.target === d || e.target.closest("[data-close]")) d.close(); };
+  const out = e => { const r = d.getBoundingClientRect(); return e.target === d && (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right); };
+  d.onclick = e => { if (out(e) || e.target.closest("[data-close]")) d.close(); };
   wire?.(d); return d;
 }
 export const MODES = [["flip", "めくる"], ["choice", "選ぶ"], ["flick", "フリック"], ["key", "キーボード"], ["voice", "声"]];
