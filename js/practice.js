@@ -2,7 +2,9 @@ import { $, esc, toast, sheet, modeTabs } from "./ui.js";
 import { settings, setting, put } from "./db.js";
 import { tokenize, kanaOf, spoken } from "./yomi.js";
 import { judge, kanaOk, plain, required, isStretch, sameSound } from "./kana.js";
-import { LEVELS, levelOf, record, visible, choices } from "./level.js";
+import { LEVELS, SHOW, levelOf, record, visible, choices } from "./level.js";
+
+const usedCards = new Map(); // 選択カードに出した回数
 
 export const parts = w => (w || "").split(/[・＆&]/);
 export const isMine = (l, roles) => l.type === "line" && (roles.includes(l.who) || (/[・＆&]/.test(l.who) && parts(l.who).some(p => roles.includes(p))));
@@ -24,7 +26,7 @@ export async function ensureYomi(script, lines) {
 // unit: { title, items:[{line, ctx}] }
 export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, onNext }) {
   const levels = new Map();
-  let queue = unit.items, i = 0, round = 1, missed = [], firstMiss = [], state = null, timer = 0, alive = true, voice = null, started = Date.now();
+  let queue = unit.items, i = 0, missed = [], state = null, timer = 0, alive = true, voice = null, started = Date.now();
   const all = script.scenes.flatMap(s => s.lines).filter(l => l.type === "line" && canSay(l));
 
   root.innerHTML = `<div class="play"><header><div class="bar"><button class="txt" data-a="exit">終わる</button><span>${esc(unit.title)}</span><span class="n" id="cnt"></span><button class="txt" data-a="opt">設定</button></div><div class="prog"><i id="pg"></i></div></header><div class="feed" id="feed"></div><div class="panel"><div class="tools"><button class="txt" data-a="hint">ヒント</button><button class="txt" data-a="back">ひとつ前</button><button class="txt" data-a="answer">答えを見る</button></div><div id="in"></div><div id="tabs">${modeTabs(settings.mode)}</div></div></div>`;
@@ -41,12 +43,12 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   async function show() {
     clearTimeout(timer); stopVoice();
     if (i >= queue.length) return endRound();
-    const { line } = queue[i], stepping = settings.pace === "step", ctx = stepping && round === 1 ? queue[i].all || queue[i].ctx : queue[i].ctx;
+    const { line } = queue[i], stepping = settings.pace === "step", ctx = stepping ? queue[i].all || queue[i].ctx : queue[i].ctx;
     feed.querySelectorAll(".ln").forEach(n => { n.classList.add("old"); n.classList.remove("now"); });
     // 1個ずつ見るときは、相手のセリフ1つ（とその前のト書き）をひとまとまりにする
     const chunks = [[]];
     ctx.forEach(l => { chunks[chunks.length - 1].push(l); if (stepping && l.type === "line") chunks.push([]); });
-    if (!levels.has(line)) levels.set(line, levelOf(rec[line.id], settings.level)); // まちがい直しでは同じ段階のまま
+    if (!levels.has(line)) levels.set(line, levelOf(rec[line.id], settings.level)); // 「ひとつ前」でもどっても同じ段階のまま
     state = { line, lv: levels.get(line), chunks, dirty: false, done: false, tries: 0, tokens: null, open: new Set(), hinted: new Set(), cur: 0, t: Date.now() };
     $("#cnt", root).textContent = `段階${state.lv}　${i + 1} / ${queue.length}`; $("#pg", root).style.width = (i / queue.length) * 100 + "%";
     const s = state;
@@ -116,8 +118,8 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     const s = state; if (!s || s.done) return;
     s.done = true; stopVoice();
     if (!good) s.dirty = true;
-    if (s.dirty) { if (!missed.includes(queue[i])) missed.push(queue[i]); if (round === 1) firstMiss.push(queue[i]); }
-    if (round === 1) { rec[s.line.id] = record(rec[s.line.id], s.lv, !s.dirty); saveRec(); }
+    if (s.dirty && !missed.includes(queue[i])) missed.push(queue[i]);
+    rec[s.line.id] = record(rec[s.line.id], s.lv, !s.dirty); saveRec();
     draw(ok); s.el.classList.toggle("ok", good); down();
     if (good) timer = setTimeout(next, wait ?? 420); else nextPanel();
   }
@@ -149,7 +151,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   }
   function cards() {
     const s = state, want = spoken(s.line.text), pool = all.filter(l => l !== s.line).map(l => ({ text: spoken(l.text), mine: isMine(l, script.roles) }));
-    box.innerHTML = `<div class="cards">${choices(want, pool, s.lv).map(t => `<button class="card" data-c="${t === want ? 1 : 0}">${esc(t.slice(0, 64))}${t.length > 64 ? "…" : ""}</button>`).join("")}</div>`;
+    box.innerHTML = `<div class="cards">${(s.cards ||= choices(want, pool, s.lv, usedCards)).map(t => `<button class="card" data-c="${t === want ? 1 : 0}">${esc(t.slice(0, SHOW))}${t.length > SHOW ? "…" : ""}</button>`).join("")}</div>`;
   }
   // フリック：指ごとに追い、離した瞬間に1文字判定
   const touches = new Map();
@@ -215,18 +217,14 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   /* ---- 周の終わり ---- */
   function endRound() {
     $("#pg", root).style.width = "100%";
-    if (missed.length) {
-      round++; queue = missed; missed = []; i = 0;
-      add(`<div class="sep">まちがい直し　${queue.length}個</div>`); return show();
-    }
     result();
   }
   function result() {
     state = null; stopVoice(); document.activeElement?.blur?.();
-    const total = unit.items.length, good = total - firstMiss.length, sec = Math.round((Date.now() - started) / 1000);
-    const up = settings.level === "auto" && !firstMiss.length && unit.items.some(q => (rec[q.line.id]?.c || 0) < 5);
-    const buttons = [firstMiss.length && ["weak", `あやしい${firstMiss.length}個をもう一周`], up && ["redo", "難しくしてもう一周"], nextUnit && ["nextunit", `次へ：${nextUnit.title}`], !up && ["redo", firstMiss.length ? "全部もう一周" : "もう一周"]].filter(Boolean);
-    play.innerHTML = `<div class="result"><p>${esc(unit.title)}</p><p class="score">${good}<small> / ${total} 一発で言えた</small></p><p class="sub">${Math.floor(sec / 60)}分${sec % 60}秒${round > 1 ? `・まちがい直し ${round - 1}回` : ""}</p>${firstMiss.length ? `<p class="lab">あやしいセリフ</p><ul>${firstMiss.map(q => `<li>${esc(q.line.text)}</li>`).join("")}</ul>` : `<div style="height:20px"></div>`}<div class="stack">${buttons.map(([k, t], n) => `<button class="big${n ? " line" : ""}" data-a="${k}">${esc(t)}</button>`).join("")}<button class="big line" data-a="exit">台本にもどる</button></div></div>`;
+    const total = unit.items.length, good = total - missed.length, sec = Math.round((Date.now() - started) / 1000);
+    const up = settings.level === "auto" && !missed.length && unit.items.some(q => (rec[q.line.id]?.c || 0) < 5);
+    const buttons = [missed.length && ["redo", "もう一周"], up && ["redo", "難しくしてもう一周"], nextUnit && ["nextunit", `次へ：${nextUnit.title}`], !up && !missed.length && ["redo", "もう一周"]].filter(Boolean);
+    play.innerHTML = `<div class="result"><p>${esc(unit.title)}</p><p class="score">${good}<small> / ${total} 一発で言えた</small></p><p class="sub">${Math.floor(sec / 60)}分${sec % 60}秒</p>${missed.length ? `<p class="lab">あやしいセリフ</p><ul>${missed.map(q => `<li>${esc(q.line.text)}</li>`).join("")}</ul>` : `<div style="height:20px"></div>`}<div class="stack">${buttons.map(([k, t], n) => `<button class="big${n ? " line" : ""}" data-a="${k}">${esc(t)}</button>`).join("")}<button class="big line" data-a="exit">台本にもどる</button></div></div>`;
   }
   function restart(items) {
     quit(); practice(root, { script, unit: { ...unit, items }, rec, saveRec, nextUnit, onExit, onNext });
@@ -234,7 +232,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   function options() {
     const sel = (k, n, o) => `<label class="f">${n}<select data-s="${k}">${o.map(([v, t]) => `<option value="${v}"${settings[k] === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>`;
     sheet(`<h2>稽古の設定</h2>${sel("pace", "相手のセリフ", [["fast", "一気に出して、すぐ自分の番"], ["step", "1個ずつタップで見ていく"]])}${sel("level", "難易度", [["auto", "自動（言えたら上がる）"], ...LEVELS.map(l => [String(l.n), `段階${l.n}　${l.hide}`])])}${sel("flick", "フリックで打つ量", [["all", "かくれた所を全部打つ"], ["head", "文節の頭の1文字だけ（速い）"]])}${sel("strict", "判定のきびしさ", [["loose", "ゆるめ（言い回しが少し違ってもOK）"], ["normal", "ふつう（！や…、伸ばしの数は気にしない）"], ["strict", "きっちり（伸ばしの数まで一字一句）"]])}<p class="sub" style="margin:14px 0">フリックの濁点・小さい文字は、打たなくても正解になります（「が」は「か」でOK）。「なぁぁぁ」「ああああ」「ー」などの伸ばしは、いくつ打っても、省いても大丈夫です。</p><button class="big" data-close>閉じる</button>`,
-      d => d.querySelectorAll("select").forEach(x => (x.onchange = () => { setting(x.dataset.s, x.value); if (x.dataset.s === "pace") { if (state && !state.tokens && x.value === "fast") { if (state.ready) begin(); else state.chunks = [state.chunks.flat()], state.go = true; } return; } if (x.dataset.s === "level") levels.clear(); if (state && !state.done && state.tokens) { stopVoice(); state.peek = false; if (x.dataset.s === "level") { levels.clear(); levels.set(state.line, (state.lv = levelOf(rec[state.line.id], x.value))); $("#cnt", root).textContent = `段階${state.lv}　${i + 1} / ${queue.length}`; } preset(state); targets(state); draw(); input(); } })));
+      d => d.querySelectorAll("select").forEach(x => (x.onchange = () => { setting(x.dataset.s, x.value); if (x.dataset.s === "pace") { if (state && !state.tokens && x.value === "fast") { if (state.ready) begin(); else state.chunks = [state.chunks.flat()], state.go = true; } return; } if (x.dataset.s === "level") levels.clear(); if (state && !state.done && state.tokens) { stopVoice(); state.peek = false; if (x.dataset.s === "level") { state.cards = null; levels.clear(); levels.set(state.line, (state.lv = levelOf(rec[state.line.id], x.value))); $("#cnt", root).textContent = `段階${state.lv}　${i + 1} / ${queue.length}`; } preset(state); targets(state); draw(); input(); } })));
   }
   function quit() { alive = false; clearTimeout(timer); stopVoice(); state = null; wake?.release(); window.visualViewport?.removeEventListener("resize", fit); window.visualViewport?.removeEventListener("scroll", fit); document.removeEventListener("keydown", keys); root.onclick = null; }
 
@@ -255,7 +253,6 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     else if (a === "check") check(true);
     else if (a === "step") step();
     else if (a === "back") { if (i > 0) { missed = missed.filter(q => q !== queue[i - 1]); i--; feed.innerHTML = ""; show(); } }
-    else if (a === "weak") restart(firstMiss);
     else if (a === "redo") restart(unit.full || unit.items);
     else if (a === "nextunit") { quit(); onNext(); }
     else if (e.target.closest(".feed")) { if (s?.done && timer) next(); else if (s && !s.tokens) step(); }
@@ -265,7 +262,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     const press = a => { const b = $(`[data-a="${a}"]`, box); if (b) { e.preventDefault(); b.click(); return true; } };
     if (e.target.id === "kb") { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); check(true); } return; }
     if (e.key === "Enter" || e.key === " ") press("step") || press("next") || press("open") || press("good") || press("mic");
-    if (/^[1-5]$/.test(e.key)) box.querySelectorAll(".card")[+e.key - 1]?.click();
+    if (/^[1-4]$/.test(e.key)) box.querySelectorAll(".card")[+e.key - 1]?.click();
   };
   document.addEventListener("keydown", keys);
   root.addEventListener("leave", quit, { once: true });

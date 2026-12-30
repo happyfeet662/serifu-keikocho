@@ -18,6 +18,11 @@ export function pageLines(tc, pageNo, pageHeight) {
     if (p && p.n <= 2 && i.n <= 2) { if (Math.abs(p.x - i.x) < S * 0.5 && i.y > p.y) down++; else if (Math.abs(p.y - i.y) < S * 0.5) across++; }
   });
   const vertical = down > across;
+  // 縦書きの紙面で、本文より下にひとつだけある数字はページ番号
+  if (vertical) {
+    const k = its.findIndex(i => /^[0-9０-９]{1,3}$/.test(i.s.trim()) && Math.abs(+i.s.trim().normalize("NFKC") - pageNo) <= 3 && its.every(o => o === i || o.y < i.y - S * 0.5));
+    if (k >= 0) its.splice(k, 1);
+  }
   const body = its.filter(i => i.size > S * 0.62); // ルビや行番号を外す
   const pts = body.map(i => {
     const upright = vertical && !i.v && !i.rot;
