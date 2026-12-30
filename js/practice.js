@@ -107,6 +107,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
       const caret = '<i class="caret"></i>', cs = s.buf.map((x, n) => `${n === s.pos ? caret : ""}<span data-n="${n}"${x.bad ? ' class="miss"' : ""}>${esc(x.c)}</span>`).join("");
       h += `<span class="buf">${cs}${s.pos >= s.buf.length ? caret : ""}${s.buf.length ? "" : `<span class="note">${s.lv < 5 ? "かくれた所を打つ" : "セリフを打つ"}</span>`}</span>${s.note2 ? `<span class="heard">${s.note2}</span>` : ""}`;
     }
+    if (!s.done && settings.mode === "key" && s.note2) h += `<div class="heard">${s.note2}</div>`;
     s.p.innerHTML = h;
   }
   const next = () => { clearTimeout(timer); timer = 0; i++; show(); };
@@ -144,7 +145,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     }
     if (m === "key") {
       if (!$("textarea", box)) { box.innerHTML = `<div class="kb"><textarea id="kb" rows="1" placeholder="セリフを入力" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" aria-label="セリフを入力"></textarea><button data-a="check">決定</button></div>`; }
-      const t = $("#kb", box); t.value = ""; t.focus({ preventScroll: true });
+      const t = $("#kb", box); t.value = ""; t.style.height = ""; t.focus({ preventScroll: true });
     }
     if (m === "voice") voicePanel(), listen();
   }
@@ -182,12 +183,14 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     if (s.done || !s.pos) return;
     s.buf.splice(--s.pos, 1); s.note2 = ""; draw(); down();
   }
+  // 長いセリフでも、許すのは打ちまちがい max 文字まで（「ゆるめ」は割合だけで見る）
+  const passed = (score, dist, max) => score >= PASS.key[settings.strict] && (settings.strict === "loose" || dist < max + 0.5);
   const wrongs = (s, r) => { const k = new Set(r.miss.map(q => s.keys[q].k)); return s.tokens.map((_, n) => !k.has(n)); };
   function decide() {
     const s = state; if (!s?.keys || s.done || settings.mode !== "flick") return;
     const text = s.buf.map(x => x.c).join(""); if (!/[\u3041-\u3096]/.test(text)) return;
     const r = compare(s.keys, text);
-    if (r.score >= PASS.key[settings.strict]) return finish(true, wrongs(s, r), r.dist ? 1100 : 320);
+    if (passed(r.score, r.dist, 1)) return finish(true, wrongs(s, r), r.dist ? 1100 : 320);
     s.dirty = true; s.buf.forEach((x, n) => (x.bad = r.bad[n])); s.pos = r.at;
     s.note2 = r.bad.some(Boolean) ? "赤い字がちがいます。直して決定" : "言葉が足りません。続きを打って決定";
     draw(); down(); s.p.classList.remove("shake"); void s.p.offsetWidth; s.p.classList.add("shake"); navigator.vibrate?.(30);
@@ -196,15 +199,26 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   async function check() {
     const s = state, t = $("#kb", box); if (!s?.tokens || s.done || !t || !t.value.trim()) return;
     const v = t.value, want = spoken(s.line.text);
-    if (plain(v) === plain(want)) return finish(true);
-    let k = ""; try { k = await kanaOf(v); } catch { k = v; }
+    if ([want, s.tokens.map((x, n) => (s.open.has(n) ? "" : x[0])).join("")].some(x => plain(x) === plain(v))) return finish(true);
+    let w = null; try { w = (await tokenize([v]))[0]; } catch {}
     if (s !== state || s.done) return;
-    if (s.noYomi) { s.dirty = true; return finish(false); }
-    const pass = PASS.key[settings.strict], r = judge(s.tokens, k, settings.strict === "strict"), part = compare(s.keys, k);
-    if (part.score >= pass && part.score >= r.score) return finish(true, wrongs(s, part), part.dist ? 1100 : 420); // かくれた所だけ打ったとき
-    if (r.score >= pass) return finish(true, r.ok, r.score > 0.99 ? 420 : 1100);
-    finish(false, r.ok); s.p.insertAdjacentHTML("beforeend", `<div class="heard">入力：${esc(v)}</div>`); down();
+    let html = esc(v), bad = true;
+    if (w && !s.noYomi) {
+      const k = w.map(x => x[1]).join(""), r = judge(s.tokens, k, settings.strict === "strict"), part = compare(s.keys, k);
+      if (passed(part.score, part.dist, 2) && part.score >= r.score) return finish(true, wrongs(s, part), part.dist ? 1100 : 420); // かくれた所だけ打ったとき
+      if (passed(r.score, (1 - r.score) * s.keys.length, 2)) return finish(true, r.ok, r.score > 0.99 ? 420 : 1100);
+      let n = 0; bad = part.bad.some(Boolean);
+      html = w.map(x => { const m = [...x[1]].length, ng = part.bad.slice(n, (n += m)).some(Boolean); return ng ? `<span class="miss">${esc(x[0])}</span>` : esc(x[0]); }).join("");
+    }
+    // 打った文は残したまま、直してもらう
+    s.dirty = true; s.note2 = `${html}<br>${bad ? (w && !s.noYomi ? "赤い所がちがいます。直して決定" : "ちがいます。直して決定") : "言葉が足りません。続きを打って決定"}`;
+    draw(); down(); s.p.classList.remove("shake"); void s.p.offsetWidth; s.p.classList.add("shake"); navigator.vibrate?.(30);
+    if (document.activeElement !== t) t.focus({ preventScroll: true });
   }
+  // 長い文は入力欄を広げて見えるようにする
+  box.addEventListener("input", e => { const t = e.target; if (t.id !== "kb") return; t.style.height = "54px"; t.style.height = Math.min(t.scrollHeight + 2, 128) + "px"; });
+  // 「決定」を押してもスマホのキーボードが閉じないようにする
+  box.addEventListener("mousedown", e => { if (e.target.closest('[data-a="check"]')) e.preventDefault(); });
   // 声
   function voicePanel(msg = "", live = false) { box.innerHTML = `<div class="voice"><b class="${live ? "live" : ""}">${live ? "聞いています" : "声で答える"}</b><span id="vt">${esc(msg)}</span></div>${live ? "" : '<button class="big" data-a="mic">話す</button>'}`; }
   function stopVoice() { if (voice) { const v = voice; voice = null; v.dead = true; try { v.r.abort(); } catch {} } }
@@ -256,7 +270,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
 
   root.onclick = e => {
     const mode = e.target.closest("[data-mode]"), card = e.target.closest("[data-c]"), a = e.target.closest("[data-a]")?.dataset.a, s = state;
-    if (mode) { setting("mode", mode.dataset.mode); $("#tabs", root).innerHTML = modeTabs(settings.mode); if (s && !s.done && s.tokens) { stopVoice(); preset(s); targets(s); draw(); input(); } return; }
+    if (mode) { setting("mode", mode.dataset.mode); $("#tabs", root).innerHTML = modeTabs(settings.mode); if (s && !s.done && s.tokens) { stopVoice(); s.note2 = ""; preset(s); targets(s); draw(); input(); } return; }
     const ch = e.target.closest(".buf"); if (ch && s && !s.done) { const n = e.target.closest("[data-n]")?.dataset.n; s.pos = n === undefined ? s.buf.length : +n + 1; draw(); return; }
     if (card) { if (!s || s.done) return; if (card.dataset.c === "1") { card.classList.add("hit"); finish(true); } else { s.dirty = true; card.classList.add("ng"); card.disabled = true; navigator.vibrate?.(30); } return; }
     if (a === "exit") { quit(); onExit(); }
