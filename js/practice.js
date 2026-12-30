@@ -1,7 +1,7 @@
 import { $, esc, toast, sheet, modeTabs } from "./ui.js";
 import { settings, setting, put } from "./db.js";
 import { tokenize, kanaOf, spoken } from "./yomi.js";
-import { judge, kanaOk, plain, fold } from "./kana.js";
+import { judge, kanaOk, plain, required, isStretch, sameSound } from "./kana.js";
 
 export const parts = w => (w || "").split(/[・＆&]/);
 export const isMine = (l, roles) => l.type === "line" && (roles.includes(l.who) || (/[・＆&]/.test(l.who) && parts(l.who).some(p => roles.includes(p))));
@@ -43,13 +43,14 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     feed.querySelectorAll(".ln").forEach(n => { n.classList.add("old"); n.classList.remove("now"); });
     ctx.forEach(l => add(lineHTML(l)));
     const el = add(`<div class="ln me now"><span class="who">${esc(line.who)}</span><p></p></div>`);
-    state = { line, el, p: $("p", el), dirty: false, done: false, tries: 0, tokens: null, open: new Set(), cur: 0 };
+    state = { line, el, p: $("p", el), dirty: false, done: false, tries: 0, tokens: null, open: new Set(), cur: 0, t: Date.now() };
     $("#cnt", root).textContent = `${i + 1} / ${queue.length}`; $("#pg", root).style.width = (i / queue.length) * 100 + "%";
     const s = state;
     try { await ensureYomi(script, [line]); if (s !== state || !alive) return; s.tokens = line.yomi; }
     catch { s.noYomi = true; s.tokens = [...new Intl.Segmenter("ja", { granularity: "word" }).segment(spoken(line.text))].map(x => [x.segment, "", 1]); }
     s.note = (line.text.match(/^[（(][^）)]*[）)]/) || [""])[0];
     preset(s); targets(s); draw(); input(); down();
+    const q = early; early = []; q.forEach(kana);
   }
   // 見え方の設定にあわせて、はじめから見せる語を決める
   function preset(s) {
@@ -61,7 +62,8 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   const canWord = t => /[\p{L}\p{N}]/u.test(t);
   function targets(s) {
     s.keys = [];
-    s.tokens.forEach((t, k) => { if (settings.flick === "head") { if (t[2] && t[1]) s.keys.push({ k, c: t[1][0], prev: "", last: true }); } else [...t[1]].forEach((c, n, a) => s.keys.push({ k, c, prev: a[n - 1] || "", last: n === a.length - 1 })); });
+    s.tokens.forEach((t, k) => { if (settings.flick === "head") { if (t[2] && t[1]) s.keys.push({ k, c: t[1][0], n: 0, prev: "" }); } });
+    if (settings.flick !== "head") s.keys = required(s.tokens, settings.strict === "strict");
     s.cur = 0;
   }
   function draw(ok) {
@@ -72,7 +74,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
       const key = s.keys[s.cur], at = key ? key.k : s.tokens.length;
       s.tokens.forEach((t, k) => {
         if (k < at) h += esc(t[0]);
-        else if (k === at) { const typed = settings.flick === "head" ? "" : t[1].slice(0, s.cur - s.keys.findIndex(q => q.k === k)); h += `<span class="typed">${esc(typed)}</span><span class="caret">${s.peek ? esc(key.c) : "&nbsp;"}</span>`; if (s.open.has(k)) h += `<span class="note">${esc(t[0])}</span>`; }
+        else if (k === at) { const typed = settings.flick === "head" ? "" : t[1].slice(0, key.n); h += `<span class="typed">${esc(typed)}</span><span class="caret">${s.peek ? esc(key.c) : "&nbsp;"}</span>`; if (s.open.has(k)) h += `<span class="note">${esc(t[0])}</span>`; }
         else if (s.open.has(k)) h += `<span class="note">${esc(t[0])}</span>`;
         else if (settings.view !== "none" && !canWord(t[0])) h += esc(t[0]);
       });
@@ -126,15 +128,19 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   }
   // フリック：指ごとに追い、離した瞬間に1文字判定
   const touches = new Map();
+  let early = [], tail = null; // early:切り替え中に打たれた文字、tail:前のセリフの最後の文字
   const charAt = (k, dx, dy) => { const f = FL[k]; if (!f) return ""; if (Math.hypot(dx, dy) < 16) return f[0]; return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? f[1] : f[3]) : dy < 0 ? f[2] : f[4]; };
-  box.addEventListener("pointerdown", e => { const k = e.target.closest(".key"); if (!k) return; e.preventDefault(); if (state?.done) { if (timer) next(); } touches.set(e.pointerId, { k, x: e.clientX, y: e.clientY, h: k.innerHTML }); try { k.setPointerCapture(e.pointerId); } catch {} k.classList.add("on"); });
+  box.addEventListener("pointerdown", e => { const k = e.target.closest(".key"); if (!k) return; e.preventDefault(); touches.set(e.pointerId, { k, x: e.clientX, y: e.clientY, h: k.innerHTML }); try { k.setPointerCapture(e.pointerId); } catch {} k.classList.add("on"); });
   box.addEventListener("pointermove", e => { const t = touches.get(e.pointerId); if (!t || !FL[t.k.dataset.k]) return; const c = charAt(t.k.dataset.k, e.clientX - t.x, e.clientY - t.y); if (c !== t.c) { t.c = c; t.k.firstChild.nodeValue = c; } });
   const lift = e => { const t = touches.get(e.pointerId); if (!t) return; touches.delete(e.pointerId); t.k.classList.remove("on"); t.k.firstChild.nodeValue = t.k.dataset.k; if (e.type === "pointerup") kana(charAt(t.k.dataset.k, e.clientX - t.x, e.clientY - t.y)); };
   box.addEventListener("pointerup", lift); box.addEventListener("pointercancel", lift);
   function kana(c) {
-    const s = state; if (!c || /[（）〜]/.test(c) || !s?.keys || s.done || settings.mode !== "flick") return;
+    const s = state; if (!c || /[（）〜]/.test(c) || !s || settings.mode !== "flick") return;
+    if (s.done) { if (timer && !isStretch(c, tail)) { early.push(c); next(); } return; }
+    if (!s.keys) { early.push(c); return; }
     const q = s.keys[s.cur]; if (!q) return;
-    if (kanaOk(c, q.c, q.prev)) { s.cur++; s.peek = false; s.bad = 0; if (s.cur >= s.keys.length) return finish(true, null, 320); draw(); down(); }
+    if (kanaOk(c, q.c, q.prev)) { s.cur++; s.peek = false; s.bad = 0; if (s.cur >= s.keys.length) { tail = q; return finish(true, null, q.stretch ? 700 : 320); } draw(); down(); }
+    else if (isStretch(c, s.cur ? s.keys[s.cur - 1] : Date.now() - s.t < 1500 ? tail : null)) return; // 「なぁぁぁ」の数はざっくりでよい
     else { s.dirty = true; s.bad = (s.bad || 0) + 1; if (s.bad >= 2) s.peek = true; draw(); s.p.classList.remove("shake"); void s.p.offsetWidth; s.p.classList.add("shake"); navigator.vibrate?.(30); }
   }
   // キーボード
@@ -146,8 +152,8 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
     let k = ""; try { k = await kanaOf(v); } catch { k = v; }
     if (s !== state || s.done) return;
     if (s.noYomi) { if (final) { s.dirty = true; finish(false); } return; }
-    const r = judge(s.tokens, k);
-    if (!final) { if (t.value === v && fold(k) === fold(s.tokens.map(x => x[1]).join(""))) finish(true); return; }
+    const strict = settings.strict === "strict", r = judge(s.tokens, k, strict);
+    if (!final) { if (t.value === v && sameSound(k, s.tokens.map(x => x[1]).join(""), strict)) finish(true); return; }
     s.heard = v;
     if (r.score >= PASS.key[settings.strict]) return finish(true, r.ok, r.score > 0.99 ? 420 : 1100);
     finish(false, r.ok); s.p.insertAdjacentHTML("beforeend", `<div class="heard">入力：${esc(v)}</div>`); down();
@@ -170,7 +176,7 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
       const k = ++n, text = v.text; if (!text) return;
       let kn; try { kn = await kanaOf(text); } catch { kn = text; }
       if (v.dead || s !== state || s.done || k !== n) return;
-      const q = judge(s.tokens, kn), pass = PASS.voice[settings.strict];
+      const q = judge(s.tokens, kn, settings.strict === "strict"), pass = PASS.voice[settings.strict];
       if (q.score >= pass && (q.tail || q.score > 0.95 || end)) { stopVoice(); return finish(true, q.ok, q.score > 0.95 ? 420 : 1000); }
       if (end) { stopVoice(); s.dirty = true; s.done = true; draw(q.ok); s.done = false; s.p.insertAdjacentHTML("beforeend", `<div class="heard">聞こえた言葉：${esc(text)}</div>`); s.wrong = q.ok; nextPanel(true); down(); }
     };
@@ -200,8 +206,8 @@ export function practice(root, { script, unit, rec, saveRec, nextUnit, onExit, o
   }
   function options() {
     const sel = (k, n, o) => `<label class="f">${n}<select data-s="${k}">${o.map(([v, t]) => `<option value="${v}"${settings[k] === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>`;
-    sheet(`<h2>稽古の設定</h2>${sel("view", "自分のセリフの見え方", [["none", "全部かくす"], ["head", "最初の言葉だけ見せる"], ["half", "半分だけ見せる"], ["all", "全部見せる"]])}${sel("flick", "フリックで打つ量", [["all", "全部打つ"], ["head", "文節の頭の1文字だけ（速い）"]])}${sel("strict", "声・キーボードの判定", [["loose", "ゆるめ（だいたい合っていればOK）"], ["normal", "ふつう"], ["strict", "きっちり（一字一句）"]])}<p class="sub" style="margin:14px 0">フリックの濁点・小さい文字は、打たなくても正解になります（「が」は「か」でOK）。</p><button class="big" data-close>閉じる</button>`,
-      d => d.querySelectorAll("select").forEach(x => (x.onchange = () => { setting(x.dataset.s, x.value); if (state && !state.done && state.tokens) { state.open.clear(); preset(state); targets(state); draw(); input(); } })));
+    sheet(`<h2>稽古の設定</h2>${sel("view", "自分のセリフの見え方", [["none", "全部かくす"], ["head", "最初の言葉だけ見せる"], ["half", "半分だけ見せる"], ["all", "全部見せる"]])}${sel("flick", "フリックで打つ量", [["all", "全部打つ"], ["head", "文節の頭の1文字だけ（速い）"]])}${sel("strict", "判定のきびしさ", [["loose", "ゆるめ（言い回しが少し違ってもOK）"], ["normal", "ふつう（！や…、伸ばしの数は気にしない）"], ["strict", "きっちり（伸ばしの数まで一字一句）"]])}<p class="sub" style="margin:14px 0">フリックの濁点・小さい文字は、打たなくても正解になります（「が」は「か」でOK）。「なぁぁぁ」「ああああ」「ー」などの伸ばしは、いくつ打っても、省いても大丈夫です。</p><button class="big" data-close>閉じる</button>`,
+      d => d.querySelectorAll("select").forEach(x => (x.onchange = () => { setting(x.dataset.s, x.value); if (state && !state.done && state.tokens) { stopVoice(); state.open.clear(); state.peek = false; preset(state); targets(state); draw(); input(); } })));
   }
   function quit() { alive = false; clearTimeout(timer); stopVoice(); state = null; wake?.release(); window.visualViewport?.removeEventListener("resize", fit); window.visualViewport?.removeEventListener("scroll", fit); document.removeEventListener("keydown", keys); root.onclick = null; }
 

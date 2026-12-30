@@ -81,6 +81,7 @@ let showAll = false;
 async function openScript(id) {
   const same = script?.id === id; script = same ? script : await db.get("scripts", id); if (!script) return go("");
   if (!same) showAll = false;
+  if (script.notSame) { script.variants = [...(script.variants || []), ...script.notSame.map(k => ({ pair: k.split("|"), to: "", was: {}, had: [] }))]; delete script.notSame; }
   rec = (await db.get("records", id)) || {};
   script.used = Date.now(); db.put("scripts", script);
   drawScript(); askVariants();
@@ -89,7 +90,7 @@ async function openScript(id) {
 async function askVariants() {
   const s = script, here = () => s === script && !inPlay && location.hash === "#s/" + s.id;
   for (;;) {
-    const pair = (await findVariants(s.scenes, roleCounts(), s.notSame || []))[0];
+    const pair = (await findVariants(s.scenes, roleCounts(), (s.variants || []).map(v => [...v.pair].sort().join("|"))))[0];
     if (!pair || !here() || $("#sheet").open) return;
     const n = new Map(roleCounts()), ex = r => s.scenes.flatMap(x => x.lines).find(l => l.type === "line" && parts(l.who).includes(r) && canSay(l))?.text || "";
     const answer = await new Promise(ok => {
@@ -98,12 +99,34 @@ async function askVariants() {
       d.addEventListener("close", () => ok(null), { once: true });
     });
     if (answer === null) return; // 閉じただけなら、次に開いたときにまた聞く
-    if (answer === "no") (s.notSame ||= []).push([...pair].sort().join("|"));
-    else renameRoles(s, new Map([[pair[1 - answer], pair[+answer]]]));
+    setVariant(s, pair, answer === "no" ? "" : pair[+answer]);
     await db.put("scripts", s);
     if (!here()) return;
     drawScript();
   }
+}
+// 表記ゆれの答えを決める・変える。to が空なら「別の役」。元の役名を行ごとに残すので、いつでも戻せる
+function setVariant(s, pair, to) {
+  const list = (s.variants ||= []), key = p => [...p].sort().join("|"), lines = () => s.scenes.flatMap(x => x.lines);
+  let v = list.find(x => key(x.pair) === key(pair));
+  if (!v) list.push((v = { pair: [...pair], to: "", was: {}, had: [] }));
+  if (v.to) { // いったん元に戻す
+    for (const l of lines()) if (v.was[l.id] && parts(l.who).includes(v.to)) l.who = v.was[l.id];
+    if (s.roles.includes(v.to) && v.had.length) s.roles = [...new Set(s.roles.flatMap(r => (r === v.to ? v.had : [r])))];
+  }
+  v.to = to; v.was = {}; v.had = [];
+  if (!to) return;
+  const from = v.pair.find(r => r !== to);
+  v.had = v.pair.filter(r => s.roles.includes(r));
+  for (const l of lines()) if (l.type === "line" && parts(l.who).includes(from)) v.was[l.id] = l.who;
+  renameRoles(s, new Map([[from, to]]));
+}
+function variantSheet(after) {
+  const s = script;
+  sheet(`<h2>表記ゆれの設定</h2><p class="sub">答えはいつでも変えられます。稽古の記録は消えません。</p>${s.variants.map((v, k) => `<label class="f">「${esc(v.pair[0])}」と「${esc(v.pair[1])}」<select data-k="${k}">${v.pair.map((r, n) => `<option value="${n}"${v.to === r ? " selected" : ""}>同じ役：「${esc(r)}」にそろえる</option>`).join("")}<option value=""${v.to ? "" : " selected"}>別の役</option></select></label>`).join("")}<button class="big" id="ok" style="margin-top:18px">保存</button>`, d => ($("#ok", d).onclick = async () => {
+    d.querySelectorAll("select").forEach(x => { const v = s.variants[+x.dataset.k], to = x.value === "" ? "" : v.pair[+x.value]; if (to !== v.to) setVariant(s, v.pair, to); });
+    await db.put("scripts", s); d.close(); toast("変更しました"); after();
+  }));
 }
 function renameRoles(s, m) {
   const f = w => m.get(w) || w;
@@ -115,11 +138,11 @@ function drawScript() {
   const weak = script.roles.length ? { title: "苦手なセリフだけ", items: script.scenes.flatMap(items).filter(q => rec[q.line.id] && !rec[q.line.id].last) } : { items: [] };
   const many = roles.length > 12 && !showAll, shown = many ? roles.filter((r, k) => k < 10 || script.roles.includes(r[0])) : roles;
   const y = window.scrollY;
-  app.innerHTML = `<div class="page"><div class="bar"><button class="txt" data-a="home">本棚</button><button class="txt" data-a="edit">台本を直す</button></div><h1 class="title">${esc(script.title)}</h1>${bad ? `<button class="warn" data-a="edit">読み取りに自信がない行が${bad}行あります。タップして確認してください。</button>` : ""}<p class="lab">あなたの役（いくつでも）</p><div class="chips">${shown.map(([r, n]) => `<button class="chip" data-r="${esc(r)}" aria-pressed="${script.roles.includes(r)}">${esc(r)}<small>${n}</small></button>`).join("")}${many ? `<button class="txt" data-a="more">ほかの役</button>` : ""}</div>${us.length ? `<p class="lab">どこを稽古しますか</p><div class="seg">${[["scene", "シーン"], ["ten", "10個ずつ"], ["five", "5個ずつ"], ["all", "通し"]].map(([k, n]) => `<button data-unit="${k}" aria-pressed="${settings.unit === k}">${n}</button>`).join("")}</div><div class="rows">${weak.items.length ? row(weak, "weak", "weak") : ""}${us.map((u, k) => row(u, k)).join("")}</div><div class="dock">${modeTabs(settings.mode)}</div>` : `<p class="empty">自分の役を選ぶと、稽古をはじめられます。</p>`}</div>`;
+  app.innerHTML = `<div class="page"><div class="bar"><button class="txt" data-a="home">本棚</button><button class="txt" data-a="edit">台本を直す</button></div><h1 class="title">${esc(script.title)}</h1>${bad ? `<button class="warn" data-a="edit">読み取りに自信がない行が${bad}行あります。タップして確認してください。</button>` : ""}<p class="lab">あなたの役（いくつでも）</p><div class="chips">${shown.map(([r, n]) => `<button class="chip" data-r="${esc(r)}" aria-pressed="${script.roles.includes(r)}">${esc(r)}<small>${n}</small></button>`).join("")}${many ? `<button class="txt" data-a="more">ほかの役</button>` : ""}</div>${script.variants?.length ? `<button class="txt" data-a="variants">表記ゆれの設定</button>` : ""}${us.length ? `<p class="lab">どこを稽古しますか</p><div class="seg">${[["scene", "シーン"], ["ten", "10個ずつ"], ["five", "5個ずつ"], ["all", "通し"]].map(([k, n]) => `<button data-unit="${k}" aria-pressed="${settings.unit === k}">${n}</button>`).join("")}</div><div class="rows">${weak.items.length ? row(weak, "weak", "weak") : ""}${us.map((u, k) => row(u, k)).join("")}</div><div class="dock">${modeTabs(settings.mode)}</div>` : `<p class="empty">自分の役を選ぶと、稽古をはじめられます。</p>`}</div>`;
   window.scrollTo(0, y);
   app.onclick = async e => {
     const t = e.target.closest("button"); if (!t) return; const d = t.dataset;
-    if (d.a === "home") go(""); if (d.a === "edit") go("e/" + script.id); if (d.a === "more") { showAll = true; drawScript(); }
+    if (d.a === "home") go(""); if (d.a === "edit") go("e/" + script.id); if (d.a === "variants") variantSheet(drawScript); if (d.a === "more") { showAll = true; drawScript(); }
     if (d.r) { script.roles = script.roles.includes(d.r) ? script.roles.filter(r => r !== d.r) : [...script.roles, d.r]; await db.put("scripts", script); drawScript(); warm(); }
     if (d.unit) { setting("unit", d.unit); drawScript(); }
     if (d.mode) { setting("mode", d.mode); drawScript(); }
@@ -192,7 +215,15 @@ async function editor(id) {
       $("#ok", d).onclick = async () => {
         script.title = $("#tt", d).value.trim() || script.title;
         const m = new Map(); d.querySelectorAll("[data-k]").forEach(x => m.set(rs[+x.dataset.k][0], x.value.trim() || rs[+x.dataset.k][0]));
-        renameRoles(script, m); await save(); d.close(); draw();
+        const names = rs.map(r => r[0]), only = new Map();
+        // すでにある役名に変えたときは「まとめた」とみなし、あとで戻せるようにする
+        for (const [r, t] of m) if (r !== t) names.includes(t) && m.get(t) === t ? setVariant(script, [t, r], t) : only.set(r, t);
+        if (only.size) {
+          const f = w => only.get(w) || w, g = w => [...new Set(parts(w).map(f))].join("・");
+          renameRoles(script, only);
+          (script.variants || []).forEach(v => { v.pair = v.pair.map(f); v.to = f(v.to); v.had = v.had.map(f); for (const i in v.was) v.was[i] = g(v.was[i]); });
+          if (script.variants) script.variants = script.variants.filter(v => v.pair[0] !== v.pair[1]);
+        } await save(); d.close(); draw();
       };
       $("#rm", d).onclick = async () => { if (!confirm(`「${script.title}」と稽古の記録を消します。元に戻せません。`)) return; await db.del("scripts", id); await db.del("crops", id); await db.del("records", id); script = null; d.close(); go(""); };
     });

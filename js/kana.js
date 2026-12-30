@@ -70,22 +70,69 @@ export function align(a, b) {
   return { dist: d[n * w + m], hit };
 }
 
-// tokens: [表記, よみ, 文節の頭か]。input: 入力のよみ（ひらがな）
-export function judge(tokens, inputKana) {
-  const parts = tokens.map(t => fold(t[1]));
-  // 語をまたぐ「おう」「えい」も同じ扱いにするため、全体を畳んでから長さで割り振る
-  const target = fold(tokens.map(t => t[1]).join("")), got = fold(inputKana);
-  if (!target) return { score: 1, ok: tokens.map(() => true) };
-  const { dist, hit } = align(target, got);
-  let p = 0;
-  const ok = parts.map((s, i) => {
-    if (!s.length) return true;
-    const h = hit.slice(p, p + s.length); p += s.length;
-    // かなだけの語は1文字ずつ、漢字まじりの語はまとめて示す
-    if (h.some(x => !x) && h.some(Boolean) && isKana(tokens[i][0]) && [...tokens[i][0]].length === s.length) return h;
-    return h.filter(Boolean).length / s.length >= 0.6;
+/* ---- ざっくり判定：伸ばし・くり返し・小さい「っ」は数を問わない ---- */
+const SMALL = { "ぁ": "あ", "ぃ": "い", "ぅ": "う", "ぇ": "え", "ぉ": "お" };
+const pure = c => ("あいうえお".includes(c) ? c : SMALL[c] || "");
+// 打つべき文字の並び。返り値: [{ k:語の番号, n:語の中の位置, c, prev, stretch:このあと伸ばしてもよい }]
+export function required(tokens, strict = false) {
+  const all = [];
+  tokens.forEach((t, k) => { const free = isKana(t[0]); if (t[1]) [...t[1]].forEach((c, n) => all.push({ k, n, c, free })); else if (all.length) all[all.length - 1].pause = true; });
+  if (all.length) all[all.length - 1].pause = true;
+  all.forEach((x, i) => (x.prev = all[i - 1]?.c || ""));
+  if (strict) return all;
+  const same = (i, j) => all[i] && all[j] && all[i].c === all[j].c;
+  const out = [];
+  all.forEach((x, i) => {
+    const p = all[i - 1], v = pure(x.c), pv = p ? vowel(p.c) || (p.c === "ー" ? p.pv : "") : "";
+    x.pv = x.c === "ー" ? pv : vowel(x.c);
+    let skip = false;
+    if (out.length && (x.free || x.c === "ー")) {
+      const next = all[i + 1], nv = next && next.free ? pure(next.c) || (next.c === "ー" ? pv : "") : "";
+      skip = x.c === "ー" // のばす音
+        || (SMALL[x.c] && v === pv) // なぁ
+        || (x.c === "っ" && (x.pause || p?.c === "ー" || /[っーぁぃぅぇぉ]/.test(next?.c || ""))) // あっ…
+        || (v && p.free && pure(p.c) === v) // ああああ
+        || (v && v === pv && nv === v) // なああ
+        || (p.free && same(i, i - 1) && (same(i, i - 2) || same(i, i + 1) || p.rep)); // はははは
+      if (p.free && same(i, i - 1) && skip) x.rep = true;
+    }
+    if (skip) out[out.length - 1].stretch = true; else out.push(x);
   });
-  const tail = hit.slice(-2).every(Boolean);
-  return { score: Math.max(0, 1 - dist / target.length), ok, tail };
+  // 「ああっ、あいつ」のように伸ばしの直後に同じ字が続くときは、どちらの字として打ったか決められないので両方で許す
+  for (let i = 1; i < out.length; i++) if (isStretch(out[i].c, out[i - 1])) out[i].stretch = true;
+  return out;
+}
+// 伸ばしの打ちすぎ（key のあとの「ぁぁぁ」「ー」「っ」や、同じ字のくり返し）か
+export const isStretch = (c, key) => !!key?.stretch && (c === "ー" || c === "っ" || c === "つ" || kanaOk(c, key.c, key.prev) || pure(c) === (vowel(key.c) || "-"));
+
+// 比べる前に伸ばしやくり返しをつめる。at は元の位置
+export function squash(kana) {
+  let out = "", prev = ""; const at = [];
+  [...fold(kana)].forEach((c, i) => {
+    c = SMALL[c] || c;
+    if (c === "っ" || c === prev || (prev && pure(c) && pure(c) === vowel(prev))) return;
+    out += c; at.push(i); prev = c;
+  });
+  return { out, at };
+}
+export const sameSound = (a, b, strict) => (strict ? fold(a) === fold(b) : squash(a).out === squash(b).out);
+
+// tokens: [表記, よみ, 文節の頭か]。input: 入力のよみ（ひらがな）
+export function judge(tokens, inputKana, strict = false) {
+  const chars = []; // fold は1文字ずつ対応するので、消える文字だけ外して語に割り当てる
+  tokens.forEach((t, k) => [...toHira(t[1])].forEach((c, n) => { if (/[\u3041-\u3096ー]/.test(c)) chars.push({ k, n }); }));
+  const whole = fold(tokens.map(t => t[1]).join("")), a = strict ? { out: whole, at: [...whole].map((_, i) => i) } : squash(whole);
+  const got = strict ? fold(inputKana) : squash(inputKana).out;
+  if (!a.out) return { score: 1, ok: tokens.map(() => true), tail: true };
+  const { dist, hit } = align(a.out, got);
+  const good = tokens.map(t => [...t[1]].map(() => true));
+  a.at.forEach((i, j) => { if (!hit[j] && chars[i]) good[chars[i].k][chars[i].n] = false; });
+  const ok = good.map((h, i) => {
+    if (h.every(Boolean)) return true;
+    // かなだけの語は1文字ずつ、漢字まじりの語はまとめて示す
+    if (h.some(Boolean) && isKana(tokens[i][0]) && [...tokens[i][0]].length === h.length) return h;
+    return h.filter(Boolean).length / h.length >= 0.6;
+  });
+  return { score: Math.max(0, 1 - dist / a.out.length), ok, tail: hit.slice(-2).every(Boolean) };
 }
 export const plain = s => toHira(s.normalize("NFKC")).toLowerCase().replace(/[^\p{L}\p{N}ー]/gu, "");

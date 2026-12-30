@@ -1,5 +1,5 @@
 // 一度開けば電波のない場所でも使えるようにする
-const VERSION = "v2";
+const VERSION = "v3";
 const SHELL = ["./", "index.html", "style.css", "manifest.webmanifest", "icon-192.png", "js/main.js", "js/ui.js", "js/db.js", "js/practice.js", "js/importer.js", "js/layout.js", "js/pdftext.js", "js/structure.js", "js/kana.js", "js/variants.js", "js/yomi.js", "js/yomi-worker.js"];
 const DICT = ["kuromoji.js", ...["base", "cc", "check", "tid", "tid_map", "tid_pos", "unk", "unk_char", "unk_compat", "unk_invoke", "unk_map", "unk_pos"].map(n => `dict/${n}.dat.gz`)].map(n => "vendor/kuromoji/" + n);
 self.addEventListener("install", e => e.waitUntil(caches.open("app-" + VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
