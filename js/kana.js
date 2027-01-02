@@ -98,7 +98,7 @@ export function required(tokens, strict = false) {
     }
     if (skip) out[out.length - 1].stretch = true; else out.push(x);
   });
-  // 「ああっ、あいつ」のように伸ばしの直後に同じ字が続くときは、どちらの字として打ったか決められないので両方で許す
+  // 「ええっ、えき」のように伸ばしの直後に同じ字が続くときは、どちらの字として打ったか決められないので両方で許す
   for (let i = 1; i < out.length; i++) if (isStretch(out[i].c, out[i - 1])) out[i].stretch = true;
   return out;
 }
