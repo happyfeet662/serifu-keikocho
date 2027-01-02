@@ -30,7 +30,7 @@ const SAMPLE = `# 一場　放課後の教室
 async function library() {
   script = null; app.onclick = null;
   const list = (await db.all()).sort((a, b) => b.used - a.used);
-  app.innerHTML = `<div class="page"><h1 class="brand">セリフ稽古帳</h1>${list.length ? `<div class="shelf">${list.map(s => `<button class="book" data-id="${s.id}"><span class="cover" style="--c:${s.color}"><b>${esc(s.title)}</b></span><span class="sub">${esc(s.roles.join("・") || "役を選ぶ")}</span></button>`).join("")}</div>` : `<p class="empty">台本のPDFを読み込むと、役とシーンに分けて、自分のセリフだけを稽古できます。</p>`}<div class="stack"><button class="big" data-a="pdf">台本のPDFを読み込む</button><button class="big line" data-a="paste">文字を貼りつけて作る</button>${list.length ? "" : `<button class="big line" data-a="sample">見本の台本でためす</button>`}</div><p class="sub" style="margin-top:18px">写真（画像）も読み込めます。台本はこの端末の中だけに保存され、外には送られません。</p></div>`;
+  app.innerHTML = `<div class="page"><h1 class="brand">OBOE</h1>${list.length ? `<div class="shelf">${list.map(s => `<button class="book" data-id="${s.id}"><span class="cover" style="--c:${s.color}"><b>${esc(s.title)}</b></span><span class="sub">${esc(s.roles.join("・") || "役を選ぶ")}</span></button>`).join("")}</div>` : `<p class="empty">台本のPDFを読み込むと、役とシーンに分けて、自分のセリフだけを稽古できます。</p>`}<div class="stack"><button class="big" data-a="pdf">台本のPDFを読み込む</button><button class="big line" data-a="paste">文字を貼りつけて作る</button>${list.length ? "" : `<button class="big line" data-a="sample">見本の台本でためす</button>`}</div><p class="sub" style="margin-top:18px">写真（画像）も読み込めます。台本はこの端末の中だけに保存され、外には送られません。</p></div>`;
   app.onclick = async e => {
     const id = e.target.closest("[data-id]")?.dataset.id, a = e.target.closest("[data-a]")?.dataset.a;
     if (id) go("s/" + id);
